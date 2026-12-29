@@ -19,11 +19,12 @@ from portfolio.core.view import view_of
 @dataclass(frozen=True)
 class StrategyPart:
     """One portfolio's strategy part on asof: NAV (positions at the session's closes, else the last close, else cost, plus cash),
-    cash, quantity by ticker, the own part's tickers, and the index ((ISO date, value), ascending, ending on asof)."""
+    cash, quantity and the price NAV values it at by ticker, the own part's tickers, and the index ((ISO date, value), ascending, ending on asof)."""
 
     nav: float
     cash: float
     qty: Mapping[str, int]
+    mark: Mapping[str, float]
     own: frozenset[str]
     twr: tuple[tuple[str, float], ...]
 
@@ -71,8 +72,9 @@ class Record:
             flow = flow_between(book.flows, day, asof)
         row, _ = nav_row(asof, view.positions_value, view.cash, flow, prev)
         twr = (*((day, float(e.get("twrIndex"))) for day, e in prior), (asof, float(row["twr_index"])))
-        qty = {t: h.qty for t, h in view.holdings().items()}
-        return StrategyPart(view.nav, view.cash, qty, frozenset(view.own_holdings()), twr)
+        held = view.holdings()
+        qty, mark = {t: h.qty for t, h in held.items()}, {t: h.value / h.qty for t, h in held.items()}
+        return StrategyPart(view.nav, view.cash, qty, mark, frozenset(view.own_holdings()), twr)
 
 
 class Charges:

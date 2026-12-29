@@ -3,9 +3,10 @@ golden.json exactly, in the static and the point-in-time universe, with dividend
 owner's restart of a locked drawdown cap; plus determinism, the look-ahead canary, the accounting invariants and the delisting
 grace.
 
-golden.json's cases were first written by the old engine at commit 80f3d02 and re-baselined twice: when the risk manager joined the
+golden.json's cases were first written by the old engine at commit 80f3d02 and re-baselined three times: when the risk manager joined the
 loop (the risk step changes orders by design), and when the sample strategy on the Strategy SDK replaced the old one (one ranking
-window for every size group where the old static cases used one per group, and the SDK's signal). Each commit that did it starts
+window for every size group where the old static cases used one per group, and the SDK's signal), and when a holding with no close
+today began to count in the caps (risk ADR 0015: the same trades and NAV; one session's heat, and one more refusal). Each commit that did it starts
 with moves-results: and lists each case's change.
 Regenerate them only in such a commit: per case its NAV rows and fills (as frames with their dtypes), reasons, warnings, dividends,
 write-offs, restarts, the inputs the case picked and, per session, a SHA-256 of the signal's canonical JSON. Its oldEngine block

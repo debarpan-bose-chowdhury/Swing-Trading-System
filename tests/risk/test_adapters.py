@@ -102,6 +102,7 @@ def test_facts_are_the_strategy_part_at_the_sessions_raw_closes(record, md, fake
     assert f.nav == pytest.approx(cash + 10 * s00 + 5 * s09_last)  # S09 has no row today: valued at its last close; S04 is the own part's
     assert f.own == frozenset({"S04"})
     assert [(h.ticker, h.qty, h.close, h.stop) for h in f.holdings] == [("S00", 10, s00, 90.0), ("S09", 5, None, None)]
+    assert [h.mark for h in f.holdings] == pytest.approx([s00, s09_last])  # the price NAV values each at
     assert dict(f.closes) == {"S00": s00, "S01": close(fake, "S01", LAST), "S02": close(fake, "S02", LAST)}  # no S09 (no row), no NOPE
 
 
@@ -141,8 +142,8 @@ def test_surveillance_lists_by_name_with_bands_and_age(record, md):
     s = facts(record, md).surveillance
     assert (s.asof, s.age_days) == (LAST, 0)
     assert dict(s.exit_lists) == {"ASM": frozenset({"S10", "S11"}), "GSM": frozenset({"S05"}), "T2T": frozenset({"S06"})}
-    # ASM blocks entry from stage 1 (S11's stage 0 is NSE's unreadable stage), the backtest's rule too (Surveillance.of)
-    assert s.entry_blocked == frozenset({"S05", "S06", "S10"}) and dict(s.band_pct) == {"S07": 5.0, "S08": 20.0}
+    # every ASM name blocks entry, S11 too (stage 0: NSE's stage was unreadable), the backtest's rule too (Surveillance.of)
+    assert s.entry_blocked == frozenset({"S05", "S06", "S10", "S11"}) and dict(s.band_pct) == {"S07": 5.0, "S08": 20.0}
     older = market.surveillance(md.as_of("2026-12-11"), "2026-12-11")
     assert (older.asof, older.age_days, dict(older.exit_lists)) == (EARLIER, 1, {"ASM": frozenset({"S11"})})
 
@@ -214,10 +215,10 @@ def test_facts_for_leaves_out_what_the_record_holds_for_a_later_day(record, md):
     assert (after.nav, after.cash, after.holdings) == (before.nav, before.cash, before.holdings)
 
 
-def test_an_asm_stage_that_is_not_a_number_reads_as_unreadable_and_does_not_stop_the_review():
+def test_an_asm_name_is_blocked_whatever_its_stage_reads():
     from risk.core.ports import Surveillance
     surv = Surveillance.of("2026-12-22", {"ASM": {"AAA": "II", "BBB": "2", "CCC": "1.0", "DDD": 1.0, "EEE": "1.5", "FFF": "0"}, "GSM": {}}, 0)
-    assert surv.entry_blocked == {"BBB", "CCC", "DDD"}  # whole-number text or floats count; "II", "1.5" and 0 do not
+    assert surv.entry_blocked == {"AAA", "BBB", "CCC", "DDD", "EEE", "FFF"}
 
 
 def test_unknown_symbols_are_those_the_store_never_listed(md_home, monkeypatch):

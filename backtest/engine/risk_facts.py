@@ -6,7 +6,7 @@ imports risk.core only: risk.adapters read the live record and store, which a ba
   valued at its last close on or before the session (its cost when it has none), with no external flow; twr is every earlier
   session's twr_index of this series plus today's point.
 - holdings: the book's quantities, today's raw Close (None when the name has no bar today: risk warns NO_ROW and never prices a
-  sale on it) and the strategy's raw-price stop for it (None when it has none).
+  sale on it), the strategy's raw-price stop for it (None when it has none) and the price NAV values it at (its last close, else its cost).
 - closes, adv_value and bucket: for the held names and every ticker the strategy proposes; adv_value is the median traded
   value (PitData.traded_value) of the last liquidity.advDays rows up to and including the session (the live adapter's rule); bucket is the feed's live cap
   bucket (the View's members(), the strategy's source too), left out for a name in none (risk then uses SmallCap's caps).
@@ -117,13 +117,13 @@ def buckets(members: Mapping[str, Iterable[str]], tickers: Iterable[str]) -> dic
 
 @dataclass(frozen=True)
 class Session:
-    """One session's book as the review sees it, before the strategy decides: NAV row, held names with today's close."""
+    """One session's book as the review sees it, before the strategy decides: NAV row, held names with today's close and the price NAV values them at."""
 
     asof: str
     row: dict
     twr: tuple[tuple[str, float], ...]
     cash: float
-    held: tuple[tuple[str, int, float | None], ...]  # (ticker, qty, today's close or None), in the book's order
+    held: tuple[tuple[str, int, float | None, float], ...]  # (ticker, qty, today's close or None, NAV's price), in the book's order
     rebalance_days: frozenset[str]  # the calendar's weekly rebalance days among the run's sessions so far, today's included
 
 
@@ -134,8 +134,9 @@ def session(feed: Feed, ledger: SimLedger, asof: str, cash: float, series: Serie
     for t, qty, avg in zip(book.ticker, book.qty, book.avg_price, strict=True):
         bar = feed.bar(t, asof)
         last = bar["Close"] if bar is not None else feed.prev_close(t, asof)
-        value += qty * (float(avg) if last is None else last)
-        held.append((t, int(qty), _close(feed, t, asof)))
+        mark = float(avg) if last is None else last
+        value += qty * mark
+        held.append((t, int(qty), _close(feed, t, asof), mark))
     row, _ = nav_row(asof, value, cash, 0.0, series.prev)
     d = date.fromisoformat(asof)
     rebalance = series.rebalance | {asof} if cal.live_rebalance_date(d) == d else series.rebalance
@@ -145,10 +146,10 @@ def session(feed: Feed, ledger: SimLedger, asof: str, cash: float, series: Serie
 def facts(feed: Feed, s: Session, members: Mapping[str, Iterable[str]], surv: Surveillance, stops: Mapping[str, float],
           proposed: Iterable[str], adv_days: int, charges: Charges) -> Facts:
     """The review's Facts for the session: stops are the strategy's raw-price stops by ticker; proposed the tickers it orders."""
-    held = [t for t, _, _ in s.held]
+    held = [t for t, *_ in s.held]
     names = sorted(set(held).union(proposed))
     closes = {t: c for t in names if (c := _close(feed, t, s.asof)) is not None}
     adv = {t: v for t in names if (v := median_value(feed, t, s.asof, adv_days)) is not None}
-    holdings = tuple(Holding(t, q, c, stops.get(t)) for t, q, c in s.held)
+    holdings = tuple(Holding(t, q, c, stops.get(t), mark) for t, q, c, mark in s.held)
     return Facts(s.asof, s.row["nav"], s.cash, holdings, frozenset(), s.twr, s.rebalance_days, MappingProxyType(closes),
                  MappingProxyType(adv), MappingProxyType(buckets(members, names)), surv, charges)

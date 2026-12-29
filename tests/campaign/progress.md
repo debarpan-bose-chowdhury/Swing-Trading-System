@@ -4,12 +4,12 @@ Main at commit 2de7883. One row per tracked file (749 files). Status: Not review
 
 | # | File | Layer | Kind | Lines | Status | Reviewed on | Findings |
 |---|---|---|---|---|---|---|---|
-| 1 | `.claude/settings.json` | .claude | config | 18 | Not reviewed |  |  |
-| 2 | `.claude/settings.local.json` | .claude | config | 17 | Not reviewed |  |  |
-| 3 | `.github/workflows/build.yml` | .github | config | 144 | Not reviewed |  |  |
-| 4 | `.github/workflows/ci-cd.yml` | .github | config | 112 | Not reviewed |  |  |
-| 5 | `.github/workflows/image-scan.yml` | .github | config | 21 | Not reviewed |  |  |
-| 6 | `.vscode/settings.json` | .vscode | config | 6 | Not reviewed |  |  |
+| 1 | `.claude/settings.json` | .claude | config | 18 | Reviewed | 2026-12-29 |  |
+| 2 | `.claude/settings.local.json` | .claude | config | 17 | Reviewed | 2026-12-29 | R2-012 |
+| 3 | `.github/workflows/build.yml` | .github | config | 144 | Reviewed | 2026-12-29 | R2-005 |
+| 4 | `.github/workflows/ci-cd.yml` | .github | config | 112 | Reviewed | 2026-12-29 | R2-005, R2-006, R2-007 |
+| 5 | `.github/workflows/image-scan.yml` | .github | config | 21 | Reviewed | 2026-12-29 | R2-006 |
+| 6 | `.vscode/settings.json` | .vscode | config | 6 | Reviewed | 2026-12-29 |  |
 | 7 | `app/__init__.py` | app | code | 1 | Reviewed | 2026-12-28 |  |
 | 8 | `app/__main__.py` | app | code | 98 | Reviewed | 2026-12-28 | R-EN-001, R-EN-009 |
 | 9 | `app/adapters/__init__.py` | app | code | 2 | Reviewed | 2026-12-28 |  |
@@ -42,7 +42,7 @@ Main at commit 2de7883. One row per tracked file (749 files). Status: Not review
 | 36 | `app/services/signal.py` | app | code | 58 | Reviewed | 2026-12-28 |  |
 | 37 | `app/services/stage.py` | app | code | 205 | Reviewed | 2026-12-28 | R-EN-007, R-EN-013 |
 | 38 | `app/services/surveillance.py` | app | code | 62 | Reviewed | 2026-12-28 | R-EN-010, R-EN-011 |
-| 39 | `app/uv.lock` | app | config | 1108 | Skimmed | 2026-12-28 |  |
+| 39 | `app/uv.lock` | app | config | 1108 | Reviewed | 2026-12-29 | R2-018 |
 | 40 | `backtest/__init__.py` | backtest | code | 2 | Reviewed | 2026-12-28 | R-BT-012 |
 | 41 | `backtest/__main__.py` | backtest | code | 8 | Reviewed | 2026-12-28 |  |
 | 42 | `backtest/bench.py` | backtest | code | 236 | Reviewed | 2026-12-28 | R-BT-010 |
@@ -96,11 +96,11 @@ Main at commit 2de7883. One row per tracked file (749 files). Status: Not review
 | 90 | `backtest/pyproject.toml` | backtest | config | 24 | Reviewed | 2026-12-28 |  |
 | 91 | `backtest/run.py` | backtest | code | 777 | Reviewed | 2026-12-28 | R-BT-002, R-BT-003, R-BT-009, R-BT-011 |
 | 92 | `backtest/surv_proxy.py` | backtest | code | 177 | Reviewed | 2026-12-28 | R-BT-010, R-BT-017 |
-| 93 | `backtest/uv.lock` | backtest | config | 1116 | Skimmed | 2026-12-28 |  |
+| 93 | `backtest/uv.lock` | backtest | config | 1116 | Reviewed | 2026-12-29 | R2-018 |
 | 94 | `backtest/workers.py` | backtest | code | 22 | Reviewed | 2026-12-28 |  |
 | 95 | `backtest/xcheck.py` | backtest | code | 260 | Reviewed | 2026-12-28 | R-BT-013 |
-| 96 | `doc/CONVENTIONS.md` | doc | doc | 195 | Not reviewed |  |  |
-| 97 | `doc/LOCAL_SETUP.md` | doc | doc | 227 | Not reviewed |  |  |
+| 96 | `doc/CONVENTIONS.md` | doc | doc | 195 | Reviewed | 2026-12-29 | R2-016 |
+| 97 | `doc/LOCAL_SETUP.md` | doc | doc | 227 | Reviewed | 2026-12-29 |  |
 | 98 | `doc/app/adr/0001-the-engine-runs-the-day-only.md` | doc/app | doc | 30 | Reviewed | 2026-12-28 | R-EN-013 |
 | 99 | `doc/app/adr/0002-own-home-environment-and-tasks.md` | doc/app | doc | 28 | Reviewed | 2026-12-28 |  |
 | 100 | `doc/app/adr/0003-engine-json-holds-the-engines-keys.md` | doc/app | doc | 27 | Reviewed | 2026-12-28 | R-EN-013 |
@@ -213,7 +213,7 @@ Main at commit 2de7883. One row per tracked file (749 files). Status: Not review
 | 207 | `doc/strategy_sdk/architecture.md` | doc/strategy_sdk | doc | 179 | Reviewed | 2026-12-28 | R-SDK-004, R-SDK-010 |
 | 208 | `doc/strategy_sdk/examples.md` | doc/strategy_sdk | doc | 37 | Reviewed | 2026-12-28 |  |
 | 209 | `doc/strategy_sdk/guide.md` | doc/strategy_sdk | doc | 233 | Reviewed | 2026-12-28 | R-SDK-004, R-SDK-009, R-SDK-011 |
-| 210 | `doc/strategy_sdk/tutorial.md` | doc/strategy_sdk | doc | 136 | Skimmed | 2026-12-28 |  |
+| 210 | `doc/strategy_sdk/tutorial.md` | doc/strategy_sdk | doc | 136 | Reviewed | 2026-12-29 | R2-015 |
 | 211 | `evaluator/__init__.py` | evaluator | code | 1 | Reviewed | 2026-12-28 |  |
 | 212 | `evaluator/__main__.py` | evaluator | code | 7 | Reviewed | 2026-12-28 | R-EV-011 |
 | 213 | `evaluator/adapters/__init__.py` | evaluator | code | 1 | Reviewed | 2026-12-28 |  |
@@ -231,7 +231,7 @@ Main at commit 2de7883. One row per tracked file (749 files). Status: Not review
 | 225 | `evaluator/health.py` | evaluator | code | 69 | Reviewed | 2026-12-28 |  |
 | 226 | `evaluator/pyproject.toml` | evaluator | config | 28 | Reviewed | 2026-12-28 |  |
 | 227 | `evaluator/sample/health.json` | evaluator | config | 42 | Reviewed | 2026-12-28 |  |
-| 228 | `evaluator/uv.lock` | evaluator | config | 386 | Skimmed | 2026-12-28 |  |
+| 228 | `evaluator/uv.lock` | evaluator | config | 386 | Reviewed | 2026-12-29 |  |
 | 229 | `examples/momentum_rotation/book.py` | examples | code | 374 | Reviewed | 2026-12-28 | R-EX-001, R-EX-004 |
 | 230 | `examples/momentum_rotation/regime.py` | examples | code | 58 | Reviewed | 2026-12-28 |  |
 | 231 | `examples/momentum_rotation/select.py` | examples | code | 102 | Reviewed | 2026-12-28 |  |
@@ -253,7 +253,7 @@ Main at commit 2de7883. One row per tracked file (749 files). Status: Not review
 | 247 | `health/errors.py` | health | code | 28 | Reviewed | 2026-12-28 |  |
 | 248 | `health/pyproject.toml` | health | config | 23 | Reviewed | 2026-12-28 |  |
 | 249 | `health/serve.py` | health | code | 68 | Reviewed | 2026-12-28 | R-HL-003 |
-| 250 | `health/uv.lock` | health | config | 208 | Skimmed | 2026-12-28 |  |
+| 250 | `health/uv.lock` | health | config | 208 | Reviewed | 2026-12-29 |  |
 | 251 | `hpo/__init__.py` | hpo | code | 1 | Reviewed | 2026-12-28 |  |
 | 252 | `hpo/__main__.py` | hpo | code | 8 | Reviewed | 2026-12-28 |  |
 | 253 | `hpo/adapters/__init__.py` | hpo | code | 1 | Reviewed | 2026-12-28 |  |
@@ -278,7 +278,7 @@ Main at commit 2de7883. One row per tracked file (749 files). Status: Not review
 | 272 | `hpo/run.py` | hpo | code | 366 | Reviewed | 2026-12-28 | R-HPO-003 |
 | 273 | `hpo/studies/vol_adjusted_monthly_core_v1.json` | hpo | config | 49 | Reviewed | 2026-12-28 |  |
 | 274 | `hpo/tries.json` | hpo | config | 158 | Reviewed | 2026-12-28 |  |
-| 275 | `hpo/uv.lock` | hpo | config | 1494 | Skimmed | 2026-12-28 |  |
+| 275 | `hpo/uv.lock` | hpo | config | 1494 | Reviewed | 2026-12-29 |  |
 | 276 | `marketdata/__init__.py` | marketdata | code | 1 | Reviewed | 2026-12-28 |  |
 | 277 | `marketdata/__main__.py` | marketdata | code | 17 | Reviewed | 2026-12-28 |  |
 | 278 | `marketdata/api.py` | marketdata | code | 325 | Reviewed | 2026-12-28 | R-MD-012 |
@@ -307,7 +307,7 @@ Main at commit 2de7883. One row per tracked file (749 files). Status: Not review
 | 301 | `marketdata/providers/nse_files.py` | marketdata | code | 292 | Reviewed | 2026-12-28 |  |
 | 302 | `marketdata/providers/nse_site.py` | marketdata | code | 445 | Reviewed | 2026-12-28 | R-MD-003, R-MD-004 |
 | 303 | `marketdata/providers/smartapi.py` | marketdata | code | 333 | Reviewed | 2026-12-28 |  |
-| 304 | `marketdata/providers/yahoo.py` | marketdata | code | 320 | Skimmed | 2026-12-28 |  |
+| 304 | `marketdata/providers/yahoo.py` | marketdata | code | 320 | Reviewed | 2026-12-29 |  |
 | 305 | `marketdata/pyproject.toml` | marketdata | config | 27 | Reviewed | 2026-12-28 |  |
 | 306 | `marketdata/read/__init__.py` | marketdata | code | 1 | Reviewed | 2026-12-28 |  |
 | 307 | `marketdata/read/checks.py` | marketdata | code | 36 | Reviewed | 2026-12-28 |  |
@@ -322,7 +322,7 @@ Main at commit 2de7883. One row per tracked file (749 files). Status: Not review
 | 316 | `marketdata/services/agreement.py` | marketdata | code | 55 | Reviewed | 2026-12-28 |  |
 | 317 | `marketdata/services/backfill.py` | marketdata | code | 351 | Reviewed | 2026-12-28 |  |
 | 318 | `marketdata/services/barstep.py` | marketdata | code | 97 | Reviewed | 2026-12-28 |  |
-| 319 | `marketdata/services/compare.py` | marketdata | code | 1407 | Skimmed | 2026-12-28 |  |
+| 319 | `marketdata/services/compare.py` | marketdata | code | 1407 | Reviewed | 2026-12-29 | R2-013 |
 | 320 | `marketdata/services/contracts.py` | marketdata | code | 108 | Reviewed | 2026-12-28 |  |
 | 321 | `marketdata/services/daypass.py` | marketdata | code | 247 | Reviewed | 2026-12-28 |  |
 | 322 | `marketdata/services/history.py` | marketdata | code | 72 | Reviewed | 2026-12-28 |  |
@@ -346,7 +346,7 @@ Main at commit 2de7883. One row per tracked file (749 files). Status: Not review
 | 340 | `marketdata/storage/schema_002_run_kind.sql` | marketdata | data | 3 | Reviewed | 2026-12-28 |  |
 | 341 | `marketdata/storage/schema_003_run_running.sql` | marketdata | data | 3 | Reviewed | 2026-12-28 |  |
 | 342 | `marketdata/storage/schema_004_demerger.sql` | marketdata | data | 15 | Reviewed | 2026-12-28 |  |
-| 343 | `marketdata/uv.lock` | marketdata | config | 1107 | Skimmed | 2026-12-28 |  |
+| 343 | `marketdata/uv.lock` | marketdata | config | 1107 | Reviewed | 2026-12-29 |  |
 | 344 | `news/__init__.py` | news | code | 1 | Reviewed | 2026-12-28 |  |
 | 345 | `news/__main__.py` | news | code | 8 | Reviewed | 2026-12-28 |  |
 | 346 | `news/adapters/__init__.py` | news | code | 1 | Reviewed | 2026-12-28 |  |
@@ -363,7 +363,7 @@ Main at commit 2de7883. One row per tracked file (749 files). Status: Not review
 | 357 | `news/health.py` | news | code | 55 | Reviewed | 2026-12-28 |  |
 | 358 | `news/pyproject.toml` | news | config | 26 | Reviewed | 2026-12-28 |  |
 | 359 | `news/sample/health.json` | news | config | 8 | Reviewed | 2026-12-28 |  |
-| 360 | `news/uv.lock` | news | config | 396 | Skimmed | 2026-12-28 |  |
+| 360 | `news/uv.lock` | news | config | 396 | Reviewed | 2026-12-29 |  |
 | 361 | `portfolio/__init__.py` | portfolio | code | 1 | Reviewed | 2026-12-28 |  |
 | 362 | `portfolio/__main__.py` | portfolio | code | 8 | Reviewed | 2026-12-28 |  |
 | 363 | `portfolio/adapters/__init__.py` | portfolio | code | 1 | Reviewed | 2026-12-28 | R-PF-015 |
@@ -405,7 +405,7 @@ Main at commit 2de7883. One row per tracked file (749 files). Status: Not review
 | 399 | `portfolio/store/__init__.py` | portfolio | code | 1 | Reviewed | 2026-12-28 |  |
 | 400 | `portfolio/store/replay.py` | portfolio | code | 110 | Reviewed | 2026-12-28 | R-PF-017 |
 | 401 | `portfolio/store/sqlite.py` | portfolio | code | 336 | Reviewed | 2026-12-28 | R-PF-002, R-PF-014 |
-| 402 | `portfolio/uv.lock` | portfolio | config | 1108 | Reviewed | 2026-12-28 |  |
+| 402 | `portfolio/uv.lock` | portfolio | config | 1108 | Reviewed | 2026-12-29 |  |
 | 403 | `risk/__init__.py` | risk | code | 1 | Reviewed | 2026-12-28 |  |
 | 404 | `risk/__main__.py` | risk | code | 8 | Reviewed | 2026-12-28 |  |
 | 405 | `risk/adapters/__init__.py` | risk | code | 3 | Reviewed | 2026-12-28 |  |
@@ -413,15 +413,15 @@ Main at commit 2de7883. One row per tracked file (749 files). Status: Not review
 | 407 | `risk/adapters/portfolio.py` | risk | code | 89 | Reviewed | 2026-12-28 | R-RK-002, R-RK-015 |
 | 408 | `risk/adapters/strategies.py` | risk | code | 48 | Reviewed | 2026-12-28 | R-RK-001 |
 | 409 | `risk/api.py` | risk | code | 114 | Reviewed | 2026-12-28 |  |
-| 410 | `risk/cli.py` | risk | code | 359 | Reviewed | 2026-12-28 | R-RK-001, R-RK-004, R-RK-005, R-RK-011 |
+| 410 | `risk/cli.py` | risk | code | 359 | Reviewed | 2026-12-28 | R-RK-001, R-RK-004, R-RK-005, R-RK-011, R2-020 |
 | 411 | `risk/core/__init__.py` | risk | code | 1 | Reviewed | 2026-12-28 |  |
 | 412 | `risk/core/account.py` | risk | code | 530 | Reviewed | 2026-12-28 |  |
-| 413 | `risk/core/checks.py` | risk | code | 328 | Reviewed | 2026-12-28 | R-RK-013 |
+| 413 | `risk/core/checks.py` | risk | code | 328 | Reviewed | 2026-12-28 | R-RK-013, R2-021 |
 | 414 | `risk/core/drawdown.py` | risk | code | 178 | Reviewed | 2026-12-28 | R-RK-010 |
 | 415 | `risk/core/figures.py` | risk | code | 20 | Reviewed | 2026-12-28 | R-RK-006 |
 | 416 | `risk/core/forced.py` | risk | code | 87 | Reviewed | 2026-12-28 |  |
 | 417 | `risk/core/manager.py` | risk | code | 215 | Reviewed | 2026-12-28 |  |
-| 418 | `risk/core/ports.py` | risk | code | 105 | Reviewed | 2026-12-28 |  |
+| 418 | `risk/core/ports.py` | risk | code | 105 | Reviewed | 2026-12-28 | R2-019 |
 | 419 | `risk/errors.py` | risk | code | 28 | Reviewed | 2026-12-28 |  |
 | 420 | `risk/health.py` | risk | code | 129 | Reviewed | 2026-12-28 | R-RK-007, R-RK-009 |
 | 421 | `risk/home.py` | risk | code | 164 | Reviewed | 2026-12-28 | R-RK-011 |
@@ -429,23 +429,23 @@ Main at commit 2de7883. One row per tracked file (749 files). Status: Not review
 | 423 | `risk/sample/health.json` | risk | config | 99 | Reviewed | 2026-12-28 | R-RK-014 |
 | 424 | `risk/store/__init__.py` | risk | code | 1 | Reviewed | 2026-12-28 |  |
 | 425 | `risk/store/sqlite.py` | risk | code | 410 | Reviewed | 2026-12-28 |  |
-| 426 | `risk/uv.lock` | risk | config | 1108 | Skimmed | 2026-12-28 |  |
-| 427 | `.dockerignore` | root | config | 29 | Not reviewed |  |  |
-| 428 | `.env.example` | root | config | 17 | Not reviewed |  |  |
-| 429 | `.gitattributes` | root | config | 1 | Not reviewed |  |  |
-| 430 | `.gitignore` | root | config | 22 | Not reviewed |  |  |
-| 431 | `CLAUDE.md` | root | doc | 128 | Not reviewed |  |  |
-| 432 | `Dockerfile` | root | config | 21 | Not reviewed |  |  |
-| 433 | `Dockerfile.live` | root | config | 43 | Not reviewed |  |  |
-| 434 | `Dockerfile.market` | root | config | 32 | Not reviewed |  |  |
-| 435 | `Dockerfile.portfolio` | root | config | 35 | Not reviewed |  |  |
-| 436 | `LICENSE` | root | data | 21 | Not reviewed |  |  |
-| 437 | `README.md` | root | doc | 291 | Not reviewed |  |  |
-| 438 | `docker-compose.staging.yml` | root | config | 17 | Not reviewed |  |  |
-| 439 | `docker-compose.yml` | root | config | 17 | Not reviewed |  |  |
-| 440 | `pyproject.toml` | root | config | 48 | Not reviewed |  |  |
-| 441 | `sonar-project.properties` | root | config | 13 | Not reviewed |  |  |
-| 442 | `uv.lock` | root | config | 1117 | Not reviewed |  |  |
+| 426 | `risk/uv.lock` | risk | config | 1108 | Reviewed | 2026-12-29 |  |
+| 427 | `.dockerignore` | root | config | 29 | Reviewed | 2026-12-29 |  |
+| 428 | `.env.example` | root | config | 17 | Reviewed | 2026-12-29 | R2-004 |
+| 429 | `.gitattributes` | root | config | 1 | Reviewed | 2026-12-29 |  |
+| 430 | `.gitignore` | root | config | 22 | Reviewed | 2026-12-29 | R2-003 |
+| 431 | `CLAUDE.md` | root | doc | 128 | Reviewed | 2026-12-29 |  |
+| 432 | `Dockerfile` | root | config | 21 | Reviewed | 2026-12-29 |  |
+| 433 | `Dockerfile.live` | root | config | 43 | Reviewed | 2026-12-29 |  |
+| 434 | `Dockerfile.market` | root | config | 32 | Reviewed | 2026-12-29 |  |
+| 435 | `Dockerfile.portfolio` | root | config | 35 | Reviewed | 2026-12-29 |  |
+| 436 | `LICENSE` | root | data | 21 | Reviewed | 2026-12-29 |  |
+| 437 | `README.md` | root | doc | 291 | Reviewed | 2026-12-29 | R2-004, R2-014 |
+| 438 | `docker-compose.staging.yml` | root | config | 17 | Reviewed | 2026-12-29 |  |
+| 439 | `docker-compose.yml` | root | config | 17 | Reviewed | 2026-12-29 |  |
+| 440 | `pyproject.toml` | root | config | 48 | Reviewed | 2026-12-29 | R2-008, R2-017 |
+| 441 | `sonar-project.properties` | root | config | 13 | Reviewed | 2026-12-29 |  |
+| 442 | `uv.lock` | root | config | 1117 | Reviewed | 2026-12-29 | R2-018 |
 | 443 | `strategy_sdk/__init__.py` | strategy_sdk | code | 31 | Reviewed | 2026-12-28 |  |
 | 444 | `strategy_sdk/__main__.py` | strategy_sdk | code | 7 | Reviewed | 2026-12-28 |  |
 | 445 | `strategy_sdk/api.py` | strategy_sdk | code | 91 | Reviewed | 2026-12-28 |  |
@@ -474,48 +474,48 @@ Main at commit 2de7883. One row per tracked file (749 files). Status: Not review
 | 468 | `strategy_sdk/runner.py` | strategy_sdk | code | 44 | Reviewed | 2026-12-28 |  |
 | 469 | `strategy_sdk/store.py` | strategy_sdk | code | 129 | Reviewed | 2026-12-28 | R-SDK-003 |
 | 470 | `strategy_sdk/template.py` | strategy_sdk | code | 53 | Reviewed | 2026-12-28 | R-SDK-001 |
-| 471 | `strategy_sdk/uv.lock` | strategy_sdk | config | 386 | Skimmed | 2026-12-28 |  |
-| 472 | `tests/__init__.py` | tests | test | 0 | Not reviewed |  |  |
-| 473 | `tests/cli_run.py` | tests | test | 42 | Not reviewed |  |  |
-| 474 | `tests/netguard.py` | tests | test | 73 | Not reviewed |  |  |
-| 475 | `tests/pids.py` | tests | test | 9 | Not reviewed |  |  |
-| 476 | `tests/regression.py` | tests | test | 158 | Not reviewed |  |  |
-| 477 | `tests/strategy_home.py` | tests | test | 47 | Not reviewed |  |  |
-| 478 | `tests/test_one_place.py` | tests | test | 90 | Not reviewed |  |  |
+| 471 | `strategy_sdk/uv.lock` | strategy_sdk | config | 386 | Reviewed | 2026-12-29 |  |
+| 472 | `tests/__init__.py` | tests | test | 0 | Reviewed | 2026-12-29 |  |
+| 473 | `tests/cli_run.py` | tests | test | 42 | Reviewed | 2026-12-29 | R2-002 |
+| 474 | `tests/netguard.py` | tests | test | 73 | Reviewed | 2026-12-29 | R2-001 |
+| 475 | `tests/pids.py` | tests | test | 9 | Reviewed | 2026-12-29 | R2-010 |
+| 476 | `tests/regression.py` | tests | test | 158 | Reviewed | 2026-12-29 | R2-009 |
+| 477 | `tests/strategy_home.py` | tests | test | 47 | Reviewed | 2026-12-29 |  |
+| 478 | `tests/test_one_place.py` | tests | test | 90 | Reviewed | 2026-12-29 | R2-011 |
 | 479 | `tests/app/__init__.py` | tests/app | test | 0 | Reviewed | 2026-12-28 |  |
 | 480 | `tests/app/conftest.py` | tests/app | test | 15 | Reviewed | 2026-12-28 |  |
-| 481 | `tests/app/daily_helpers.py` | tests/app | test | 152 | Skimmed | 2026-12-28 |  |
-| 482 | `tests/app/fixtures/old_overlays/simple.json` | tests/app | test | 127 | Skimmed | 2026-12-28 |  |
-| 483 | `tests/app/fixtures/old_overlays/simple_keep30.json` | tests/app | test | 11 | Skimmed | 2026-12-28 |  |
-| 484 | `tests/app/fixtures/old_overlays/simple_no_small.json` | tests/app | test | 19 | Skimmed | 2026-12-28 |  |
-| 485 | `tests/app/live_helpers.py` | tests/app | test | 330 | Skimmed | 2026-12-28 |  |
-| 486 | `tests/app/store_helpers.py` | tests/app | test | 122 | Skimmed | 2026-12-28 |  |
+| 481 | `tests/app/daily_helpers.py` | tests/app | test | 152 | Reviewed | 2026-12-29 |  |
+| 482 | `tests/app/fixtures/old_overlays/simple.json` | tests/app | test | 127 | Reviewed | 2026-12-29 | R2-022 |
+| 483 | `tests/app/fixtures/old_overlays/simple_keep30.json` | tests/app | test | 11 | Reviewed | 2026-12-29 | R2-022 |
+| 484 | `tests/app/fixtures/old_overlays/simple_no_small.json` | tests/app | test | 19 | Reviewed | 2026-12-29 | R2-022 |
+| 485 | `tests/app/live_helpers.py` | tests/app | test | 330 | Reviewed | 2026-12-29 |  |
+| 486 | `tests/app/store_helpers.py` | tests/app | test | 122 | Reviewed | 2026-12-29 |  |
 | 487 | `tests/app/test_boundary.py` | tests/app | test | 67 | Reviewed | 2026-12-28 |  |
 | 488 | `tests/app/test_cli_contract.py` | tests/app | test | 71 | Reviewed | 2026-12-28 |  |
 | 489 | `tests/app/test_conventions.py` | tests/app | test | 475 | Reviewed | 2026-12-28 | R-EN-005 |
 | 490 | `tests/app/test_engine.py` | tests/app | test | 447 | Reviewed | 2026-12-28 | R-EN-016 |
-| 491 | `tests/app/test_evaluate_stage.py` | tests/app | test | 247 | Skimmed | 2026-12-28 |  |
+| 491 | `tests/app/test_evaluate_stage.py` | tests/app | test | 247 | Reviewed | 2026-12-29 |  |
 | 492 | `tests/app/test_health.py` | tests/app | test | 192 | Reviewed | 2026-12-28 |  |
-| 493 | `tests/app/test_live_common.py` | tests/app | test | 355 | Skimmed | 2026-12-28 |  |
+| 493 | `tests/app/test_live_common.py` | tests/app | test | 355 | Reviewed | 2026-12-29 |  |
 | 494 | `tests/app/test_live_guard.py` | tests/app | test | 149 | Reviewed | 2026-12-28 |  |
-| 495 | `tests/app/test_live_market_port.py` | tests/app | test | 136 | Skimmed | 2026-12-28 |  |
-| 496 | `tests/app/test_live_run.py` | tests/app | test | 896 | Skimmed | 2026-12-28 |  |
-| 497 | `tests/app/test_live_run_stage.py` | tests/app | test | 534 | Skimmed | 2026-12-28 |  |
-| 498 | `tests/app/test_live_session.py` | tests/app | test | 89 | Skimmed | 2026-12-28 |  |
-| 499 | `tests/app/test_live_shadow.py` | tests/app | test | 273 | Skimmed | 2026-12-28 |  |
-| 500 | `tests/app/test_live_surveillance.py` | tests/app | test | 130 | Skimmed | 2026-12-28 |  |
+| 495 | `tests/app/test_live_market_port.py` | tests/app | test | 136 | Reviewed | 2026-12-29 |  |
+| 496 | `tests/app/test_live_run.py` | tests/app | test | 896 | Reviewed | 2026-12-29 |  |
+| 497 | `tests/app/test_live_run_stage.py` | tests/app | test | 534 | Reviewed | 2026-12-29 |  |
+| 498 | `tests/app/test_live_session.py` | tests/app | test | 89 | Reviewed | 2026-12-29 |  |
+| 499 | `tests/app/test_live_shadow.py` | tests/app | test | 273 | Reviewed | 2026-12-29 |  |
+| 500 | `tests/app/test_live_surveillance.py` | tests/app | test | 130 | Reviewed | 2026-12-29 |  |
 | 501 | `tests/app/test_netguard.py` | tests/app | test | 19 | Reviewed | 2026-12-28 |  |
 | 502 | `tests/app/test_regression.py` | tests/app | test | 46 | Reviewed | 2026-12-28 |  |
 | 503 | `tests/app/test_report_daily.py` | tests/app | test | 60 | Reviewed | 2026-12-28 |  |
 | 504 | `tests/app/test_shared_files.py` | tests/app | test | 130 | Reviewed | 2026-12-28 |  |
-| 505 | `tests/app/test_shared_market.py` | tests/app | test | 172 | Skimmed | 2026-12-28 |  |
-| 506 | `tests/app/test_shared_record_nav.py` | tests/app | test | 71 | Skimmed | 2026-12-28 |  |
-| 507 | `tests/app/test_stage_runner.py` | tests/app | test | 215 | Skimmed | 2026-12-28 |  |
+| 505 | `tests/app/test_shared_market.py` | tests/app | test | 172 | Reviewed | 2026-12-29 |  |
+| 506 | `tests/app/test_shared_record_nav.py` | tests/app | test | 71 | Reviewed | 2026-12-29 |  |
+| 507 | `tests/app/test_stage_runner.py` | tests/app | test | 215 | Reviewed | 2026-12-29 |  |
 | 508 | `tests/backtest/__init__.py` | tests/backtest | test | 0 | Reviewed | 2026-12-28 |  |
 | 509 | `tests/backtest/conftest.py` | tests/backtest | test | 26 | Reviewed | 2026-12-28 |  |
 | 510 | `tests/backtest/engine/__init__.py` | tests/backtest | test | 0 | Reviewed | 2026-12-28 |  |
-| 511 | `tests/backtest/engine/golden.json` | tests/backtest | test | 1 | Skimmed | 2026-12-28 |  |
-| 512 | `tests/backtest/engine/old_core.json` | tests/backtest | test | 1 | Skimmed | 2026-12-28 |  |
+| 511 | `tests/backtest/engine/golden.json` | tests/backtest | test | 1 | Reviewed | 2026-12-29 |  |
+| 512 | `tests/backtest/engine/old_core.json` | tests/backtest | test | 1 | Reviewed | 2026-12-29 |  |
 | 513 | `tests/backtest/engine/test_broker.py` | tests/backtest | test | 382 | Reviewed | 2026-12-28 |  |
 | 514 | `tests/backtest/engine/test_clock.py` | tests/backtest | test | 165 | Reviewed | 2026-12-28 |  |
 | 515 | `tests/backtest/engine/test_evaluator_parity.py` | tests/backtest | test | 37 | Reviewed | 2026-12-28 |  |
@@ -531,7 +531,7 @@ Main at commit 2de7883. One row per tracked file (749 files). Status: Not review
 | 525 | `tests/backtest/engine/test_sdk_strategy.py` | tests/backtest | test | 167 | Reviewed | 2026-12-28 |  |
 | 526 | `tests/backtest/engine/test_sim_pieces.py` | tests/backtest | test | 15 | Reviewed | 2026-12-28 |  |
 | 527 | `tests/backtest/engine/test_view_portfolio.py` | tests/backtest | test | 100 | Reviewed | 2026-12-28 |  |
-| 528 | `tests/backtest/fixtures/frozen/old_loader_pit.json` | tests/backtest | test | 642 | Skimmed | 2026-12-28 |  |
+| 528 | `tests/backtest/fixtures/frozen/old_loader_pit.json` | tests/backtest | test | 642 | Reviewed | 2026-12-29 |  |
 | 529 | `tests/backtest/helpers.py` | tests/backtest | test | 358 | Reviewed | 2026-12-28 |  |
 | 530 | `tests/backtest/test_bench.py` | tests/backtest | test | 41 | Reviewed | 2026-12-28 |  |
 | 531 | `tests/backtest/test_checks.py` | tests/backtest | test | 121 | Reviewed | 2026-12-28 |  |
@@ -552,9 +552,9 @@ Main at commit 2de7883. One row per tracked file (749 files). Status: Not review
 | 546 | `tests/evaluator/test_boundary.py` | tests/evaluator | test | 46 | Reviewed | 2026-12-28 |  |
 | 547 | `tests/evaluator/test_config.py` | tests/evaluator | test | 68 | Reviewed | 2026-12-28 | R-EV-003 |
 | 548 | `tests/evaluator/test_health.py` | tests/evaluator | test | 48 | Reviewed | 2026-12-28 |  |
-| 549 | `tests/evaluator/test_metrics.py` | tests/evaluator | test | 218 | Skimmed | 2026-12-28 |  |
+| 549 | `tests/evaluator/test_metrics.py` | tests/evaluator | test | 218 | Reviewed | 2026-12-29 |  |
 | 550 | `tests/evaluator/test_overfitting.py` | tests/evaluator | test | 195 | Reviewed | 2026-12-28 | R-EV-018 |
-| 551 | `tests/evaluator/test_stats.py` | tests/evaluator | test | 296 | Skimmed | 2026-12-28 | R-EV-002 |
+| 551 | `tests/evaluator/test_stats.py` | tests/evaluator | test | 296 | Reviewed | 2026-12-29 | R-EV-002 |
 | 552 | `tests/evaluator/test_tax.py` | tests/evaluator | test | 183 | Reviewed | 2026-12-28 |  |
 | 553 | `tests/evaluator/test_verdict.py` | tests/evaluator | test | 151 | Reviewed | 2026-12-28 | R-EV-001 |
 | 554 | `tests/examples/__init__.py` | tests/examples | test | 0 | Reviewed | 2026-12-28 |  |
@@ -578,53 +578,53 @@ Main at commit 2de7883. One row per tracked file (749 files). Status: Not review
 | 572 | `tests/health/test_serve.py` | tests/health | test | 184 | Reviewed | 2026-12-28 |  |
 | 573 | `tests/health/test_verdict.py` | tests/health | test | 72 | Reviewed | 2026-12-28 |  |
 | 574 | `tests/hpo/__init__.py` | tests/hpo | test | 0 | Reviewed | 2026-12-28 |  |
-| 575 | `tests/hpo/conftest.py` | tests/hpo | test | 26 | Skimmed | 2026-12-28 |  |
-| 576 | `tests/hpo/fakes.py` | tests/hpo | test | 132 | Skimmed | 2026-12-28 |  |
-| 577 | `tests/hpo/test_boundary.py` | tests/hpo | test | 61 | Skimmed | 2026-12-28 |  |
-| 578 | `tests/hpo/test_cli.py` | tests/hpo | test | 789 | Skimmed | 2026-12-28 |  |
+| 575 | `tests/hpo/conftest.py` | tests/hpo | test | 26 | Reviewed | 2026-12-29 |  |
+| 576 | `tests/hpo/fakes.py` | tests/hpo | test | 132 | Reviewed | 2026-12-29 |  |
+| 577 | `tests/hpo/test_boundary.py` | tests/hpo | test | 61 | Reviewed | 2026-12-29 |  |
+| 578 | `tests/hpo/test_cli.py` | tests/hpo | test | 789 | Reviewed | 2026-12-29 | R2-023 |
 | 579 | `tests/hpo/test_cli_contract.py` | tests/hpo | test | 31 | Reviewed | 2026-12-28 |  |
-| 580 | `tests/hpo/test_engines.py` | tests/hpo | test | 58 | Skimmed | 2026-12-28 |  |
-| 581 | `tests/hpo/test_fileio_contract.py` | tests/hpo | test | 692 | Skimmed | 2026-12-28 |  |
-| 582 | `tests/hpo/test_health.py` | tests/hpo | test | 86 | Skimmed | 2026-12-28 |  |
-| 583 | `tests/hpo/test_objectives.py` | tests/hpo | test | 111 | Skimmed | 2026-12-28 |  |
-| 584 | `tests/hpo/test_report.py` | tests/hpo | test | 384 | Skimmed | 2026-12-28 |  |
-| 585 | `tests/hpo/test_runner.py` | tests/hpo | test | 729 | Skimmed | 2026-12-28 |  |
-| 586 | `tests/hpo/test_sampler.py` | tests/hpo | test | 328 | Skimmed | 2026-12-28 |  |
-| 587 | `tests/hpo/test_space.py` | tests/hpo | test | 259 | Skimmed | 2026-12-28 |  |
-| 588 | `tests/hpo/test_store.py` | tests/hpo | test | 373 | Skimmed | 2026-12-28 |  |
-| 589 | `tests/hpo/test_study.py` | tests/hpo | test | 166 | Skimmed | 2026-12-28 |  |
-| 590 | `tests/hpo/test_swing_adapter.py` | tests/hpo | test | 578 | Skimmed | 2026-12-28 |  |
-| 591 | `tests/hpo/test_tries.py` | tests/hpo | test | 308 | Skimmed | 2026-12-28 |  |
+| 580 | `tests/hpo/test_engines.py` | tests/hpo | test | 58 | Reviewed | 2026-12-29 |  |
+| 581 | `tests/hpo/test_fileio_contract.py` | tests/hpo | test | 692 | Reviewed | 2026-12-29 |  |
+| 582 | `tests/hpo/test_health.py` | tests/hpo | test | 86 | Reviewed | 2026-12-29 |  |
+| 583 | `tests/hpo/test_objectives.py` | tests/hpo | test | 111 | Reviewed | 2026-12-29 |  |
+| 584 | `tests/hpo/test_report.py` | tests/hpo | test | 384 | Reviewed | 2026-12-29 |  |
+| 585 | `tests/hpo/test_runner.py` | tests/hpo | test | 729 | Reviewed | 2026-12-29 |  |
+| 586 | `tests/hpo/test_sampler.py` | tests/hpo | test | 328 | Reviewed | 2026-12-29 |  |
+| 587 | `tests/hpo/test_space.py` | tests/hpo | test | 259 | Reviewed | 2026-12-29 |  |
+| 588 | `tests/hpo/test_store.py` | tests/hpo | test | 373 | Reviewed | 2026-12-29 |  |
+| 589 | `tests/hpo/test_study.py` | tests/hpo | test | 166 | Reviewed | 2026-12-29 |  |
+| 590 | `tests/hpo/test_swing_adapter.py` | tests/hpo | test | 578 | Reviewed | 2026-12-29 | R2-024 |
+| 591 | `tests/hpo/test_tries.py` | tests/hpo | test | 308 | Reviewed | 2026-12-29 |  |
 | 592 | `tests/marketdata/__init__.py` | tests/marketdata | test | 0 | Reviewed | 2026-12-28 |  |
 | 593 | `tests/marketdata/conftest.py` | tests/marketdata | test | 4 | Reviewed | 2026-12-28 | R-MDT-003 |
 | 594 | `tests/marketdata/contract.py` | tests/marketdata | test | 135 | Reviewed | 2026-12-28 | R-MDT-016 |
 | 595 | `tests/marketdata/fakes.py` | tests/marketdata | test | 325 | Reviewed | 2026-12-28 |  |
-| 596 | `tests/marketdata/fixtures/frozen/old_adjuster.json` | tests/marketdata | test | 1 | Skimmed | 2026-12-28 | R-MDT-009 |
-| 597 | `tests/marketdata/fixtures/frozen/old_links.json` | tests/marketdata | test | 1 | Skimmed | 2026-12-28 | R-MDT-009 |
-| 598 | `tests/marketdata/fixtures/frozen/old_live_buckets.json` | tests/marketdata | test | 1 | Skimmed | 2026-12-28 | R-MDT-009 |
-| 599 | `tests/marketdata/fixtures/frozen/old_pit_membership.json` | tests/marketdata | test | 1 | Skimmed | 2026-12-28 | R-MDT-009 |
-| 600 | `tests/marketdata/fixtures/frozen/old_tri_csv.json` | tests/marketdata | test | 1 | Skimmed | 2026-12-28 | R-MDT-009 |
+| 596 | `tests/marketdata/fixtures/frozen/old_adjuster.json` | tests/marketdata | test | 1 | Reviewed | 2026-12-29 | R-MDT-009 |
+| 597 | `tests/marketdata/fixtures/frozen/old_links.json` | tests/marketdata | test | 1 | Reviewed | 2026-12-29 | R-MDT-009 |
+| 598 | `tests/marketdata/fixtures/frozen/old_live_buckets.json` | tests/marketdata | test | 1 | Reviewed | 2026-12-29 | R-MDT-009 |
+| 599 | `tests/marketdata/fixtures/frozen/old_pit_membership.json` | tests/marketdata | test | 1 | Reviewed | 2026-12-29 | R-MDT-009 |
+| 600 | `tests/marketdata/fixtures/frozen/old_tri_csv.json` | tests/marketdata | test | 1 | Reviewed | 2026-12-29 | R-MDT-009 |
 | 601 | `tests/marketdata/fixtures/frozen/old_validator.json` | tests/marketdata | test | 1 | Reviewed | 2026-12-28 | R-MDT-009 |
-| 602 | `tests/marketdata/fixtures/niftyindices/NIFTY50_TRI_2023-12-20_2024-01-12.csv` | tests/marketdata | test | 18 | Skimmed | 2026-12-28 |  |
-| 603 | `tests/marketdata/fixtures/niftyindices/tri_answer.json` | tests/marketdata | test | 1 | Skimmed | 2026-12-28 |  |
-| 604 | `tests/marketdata/fixtures/nse/BhavCopy_NSE_CM_0_0_0_20240708_F_0000.csv` | tests/marketdata | test | 8 | Skimmed | 2026-12-28 |  |
-| 605 | `tests/marketdata/fixtures/nse/EQUITY_L.csv` | tests/marketdata | test | 5 | Skimmed | 2026-12-28 |  |
-| 606 | `tests/marketdata/fixtures/nse/MCAP08072024.csv` | tests/marketdata | test | 5 | Skimmed | 2026-12-28 |  |
-| 607 | `tests/marketdata/fixtures/nse/cm05JUL2024bhav.csv` | tests/marketdata | test | 8 | Skimmed | 2026-12-28 |  |
-| 608 | `tests/marketdata/fixtures/nse/cm17SEP2007bhav.csv` | tests/marketdata | test | 3 | Skimmed | 2026-12-28 |  |
-| 609 | `tests/marketdata/fixtures/nse/corporate_actions.json` | tests/marketdata | test | 8 | Skimmed | 2026-12-28 |  |
-| 610 | `tests/marketdata/fixtures/nse/daily_reports.json` | tests/marketdata | test | 5 | Skimmed | 2026-12-28 |  |
+| 602 | `tests/marketdata/fixtures/niftyindices/NIFTY50_TRI_2023-12-20_2024-01-12.csv` | tests/marketdata | test | 18 | Reviewed | 2026-12-29 |  |
+| 603 | `tests/marketdata/fixtures/niftyindices/tri_answer.json` | tests/marketdata | test | 1 | Reviewed | 2026-12-29 |  |
+| 604 | `tests/marketdata/fixtures/nse/BhavCopy_NSE_CM_0_0_0_20240708_F_0000.csv` | tests/marketdata | test | 8 | Reviewed | 2026-12-29 |  |
+| 605 | `tests/marketdata/fixtures/nse/EQUITY_L.csv` | tests/marketdata | test | 5 | Reviewed | 2026-12-29 |  |
+| 606 | `tests/marketdata/fixtures/nse/MCAP08072024.csv` | tests/marketdata | test | 5 | Reviewed | 2026-12-29 |  |
+| 607 | `tests/marketdata/fixtures/nse/cm05JUL2024bhav.csv` | tests/marketdata | test | 8 | Reviewed | 2026-12-29 |  |
+| 608 | `tests/marketdata/fixtures/nse/cm17SEP2007bhav.csv` | tests/marketdata | test | 3 | Reviewed | 2026-12-29 |  |
+| 609 | `tests/marketdata/fixtures/nse/corporate_actions.json` | tests/marketdata | test | 8 | Reviewed | 2026-12-29 |  |
+| 610 | `tests/marketdata/fixtures/nse/daily_reports.json` | tests/marketdata | test | 5 | Reviewed | 2026-12-29 |  |
 | 611 | `tests/marketdata/fixtures/nse/holiday_master_2020.json` | tests/marketdata | test | 5 | Reviewed | 2026-12-28 |  |
-| 612 | `tests/marketdata/fixtures/nse/ind_close_all_08072024.csv` | tests/marketdata | test | 4 | Skimmed | 2026-12-28 |  |
-| 613 | `tests/marketdata/fixtures/nse/reportASM.csv` | tests/marketdata | test | 4 | Skimmed | 2026-12-28 |  |
+| 612 | `tests/marketdata/fixtures/nse/ind_close_all_08072024.csv` | tests/marketdata | test | 4 | Reviewed | 2026-12-29 |  |
+| 613 | `tests/marketdata/fixtures/nse/reportASM.csv` | tests/marketdata | test | 4 | Reviewed | 2026-12-29 |  |
 | 614 | `tests/marketdata/fixtures/nse/reportGSM.csv` | tests/marketdata | test | 2 | Reviewed | 2026-12-28 |  |
 | 615 | `tests/marketdata/fixtures/nse/sec_list.csv` | tests/marketdata | test | 4 | Reviewed | 2026-12-28 |  |
-| 616 | `tests/marketdata/fixtures/nse/series_change.csv` | tests/marketdata | test | 4 | Skimmed | 2026-12-28 |  |
-| 617 | `tests/marketdata/fixtures/nse/split_days.csv` | tests/marketdata | test | 93 | Skimmed | 2026-12-28 |  |
-| 618 | `tests/marketdata/fixtures/nse/symbolchange.csv` | tests/marketdata | test | 9 | Skimmed | 2026-12-28 |  |
-| 619 | `tests/marketdata/fixtures/smartapi/OpenAPIScripMaster.json` | tests/marketdata | test | 12 | Skimmed | 2026-12-28 |  |
-| 620 | `tests/marketdata/fixtures/smartapi/candles_sbin_2024-01.json` | tests/marketdata | test | 5 | Skimmed | 2026-12-28 |  |
-| 621 | `tests/marketdata/fixtures/smartapi/login.json` | tests/marketdata | test | 1 | Skimmed | 2026-12-28 |  |
+| 616 | `tests/marketdata/fixtures/nse/series_change.csv` | tests/marketdata | test | 4 | Reviewed | 2026-12-29 |  |
+| 617 | `tests/marketdata/fixtures/nse/split_days.csv` | tests/marketdata | test | 93 | Reviewed | 2026-12-29 |  |
+| 618 | `tests/marketdata/fixtures/nse/symbolchange.csv` | tests/marketdata | test | 9 | Reviewed | 2026-12-29 |  |
+| 619 | `tests/marketdata/fixtures/smartapi/OpenAPIScripMaster.json` | tests/marketdata | test | 12 | Reviewed | 2026-12-29 |  |
+| 620 | `tests/marketdata/fixtures/smartapi/candles_sbin_2024-01.json` | tests/marketdata | test | 5 | Reviewed | 2026-12-29 |  |
+| 621 | `tests/marketdata/fixtures/smartapi/login.json` | tests/marketdata | test | 1 | Reviewed | 2026-12-29 |  |
 | 622 | `tests/marketdata/nse_fakes.py` | tests/marketdata | test | 68 | Reviewed | 2026-12-28 |  |
 | 623 | `tests/marketdata/test_adjust.py` | tests/marketdata | test | 393 | Reviewed | 2026-12-28 | R-MDT-007, R-MDT-009 |
 | 624 | `tests/marketdata/test_agreement.py` | tests/marketdata | test | 54 | Reviewed | 2026-12-28 |  |
@@ -647,7 +647,7 @@ Main at commit 2de7883. One row per tracked file (749 files). Status: Not review
 | 641 | `tests/marketdata/test_factors.py` | tests/marketdata | test | 71 | Reviewed | 2026-12-28 |  |
 | 642 | `tests/marketdata/test_files.py` | tests/marketdata | test | 35 | Reviewed | 2026-12-28 |  |
 | 643 | `tests/marketdata/test_health.py` | tests/marketdata | test | 96 | Reviewed | 2026-12-28 |  |
-| 644 | `tests/marketdata/test_http.py` | tests/marketdata | test | 292 | Skimmed | 2026-12-28 |  |
+| 644 | `tests/marketdata/test_http.py` | tests/marketdata | test | 292 | Reviewed | 2026-12-29 |  |
 | 645 | `tests/marketdata/test_links.py` | tests/marketdata | test | 100 | Reviewed | 2026-12-28 | R-MDT-009 |
 | 646 | `tests/marketdata/test_lock.py` | tests/marketdata | test | 225 | Reviewed | 2026-12-28 |  |
 | 647 | `tests/marketdata/test_mail.py` | tests/marketdata | test | 93 | Reviewed | 2026-12-28 |  |
@@ -655,25 +655,25 @@ Main at commit 2de7883. One row per tracked file (749 files). Status: Not review
 | 649 | `tests/marketdata/test_market_events.py` | tests/marketdata | test | 434 | Reviewed | 2026-12-28 | R-MDT-001, R-MDT-011 |
 | 650 | `tests/marketdata/test_models.py` | tests/marketdata | test | 132 | Reviewed | 2026-12-28 | R-MDT-017 |
 | 651 | `tests/marketdata/test_names.py` | tests/marketdata | test | 58 | Reviewed | 2026-12-28 |  |
-| 652 | `tests/marketdata/test_newest_day_funds.py` | tests/marketdata | test | 138 | Skimmed | 2026-12-28 |  |
+| 652 | `tests/marketdata/test_newest_day_funds.py` | tests/marketdata | test | 138 | Reviewed | 2026-12-29 |  |
 | 653 | `tests/marketdata/test_niftyindices.py` | tests/marketdata | test | 191 | Reviewed | 2026-12-28 | R-MDT-009 |
-| 654 | `tests/marketdata/test_nse_files.py` | tests/marketdata | test | 179 | Skimmed | 2026-12-28 |  |
-| 655 | `tests/marketdata/test_nse_files_edges.py` | tests/marketdata | test | 174 | Skimmed | 2026-12-28 |  |
-| 656 | `tests/marketdata/test_nse_site.py` | tests/marketdata | test | 347 | Skimmed | 2026-12-28 |  |
-| 657 | `tests/marketdata/test_ratelimit.py` | tests/marketdata | test | 197 | Skimmed | 2026-12-28 |  |
-| 658 | `tests/marketdata/test_routing.py` | tests/marketdata | test | 474 | Skimmed | 2026-12-28 |  |
-| 659 | `tests/marketdata/test_schedule.py` | tests/marketdata | test | 122 | Skimmed | 2026-12-28 |  |
-| 660 | `tests/marketdata/test_smartapi.py` | tests/marketdata | test | 456 | Skimmed | 2026-12-28 |  |
-| 661 | `tests/marketdata/test_store.py` | tests/marketdata | test | 1121 | Skimmed | 2026-12-28 | R-MDT-010 |
+| 654 | `tests/marketdata/test_nse_files.py` | tests/marketdata | test | 179 | Reviewed | 2026-12-29 |  |
+| 655 | `tests/marketdata/test_nse_files_edges.py` | tests/marketdata | test | 174 | Reviewed | 2026-12-29 |  |
+| 656 | `tests/marketdata/test_nse_site.py` | tests/marketdata | test | 347 | Reviewed | 2026-12-29 |  |
+| 657 | `tests/marketdata/test_ratelimit.py` | tests/marketdata | test | 197 | Reviewed | 2026-12-29 |  |
+| 658 | `tests/marketdata/test_routing.py` | tests/marketdata | test | 474 | Reviewed | 2026-12-29 |  |
+| 659 | `tests/marketdata/test_schedule.py` | tests/marketdata | test | 122 | Reviewed | 2026-12-29 |  |
+| 660 | `tests/marketdata/test_smartapi.py` | tests/marketdata | test | 456 | Reviewed | 2026-12-29 |  |
+| 661 | `tests/marketdata/test_store.py` | tests/marketdata | test | 1121 | Reviewed | 2026-12-29 | R-MDT-010 |
 | 662 | `tests/marketdata/test_store_reads.py` | tests/marketdata | test | 124 | Reviewed | 2026-12-28 |  |
 | 663 | `tests/marketdata/test_surveillance_lists.py` | tests/marketdata | test | 23 | Reviewed | 2026-12-28 |  |
-| 664 | `tests/marketdata/test_symbol_changes.py` | tests/marketdata | test | 419 | Skimmed | 2026-12-28 |  |
+| 664 | `tests/marketdata/test_symbol_changes.py` | tests/marketdata | test | 419 | Reviewed | 2026-12-29 |  |
 | 665 | `tests/marketdata/test_universe.py` | tests/marketdata | test | 475 | Reviewed | 2026-12-28 | R-MDT-009 |
-| 666 | `tests/marketdata/test_update.py` | tests/marketdata | test | 521 | Skimmed | 2026-12-28 | R-MDT-010 |
-| 667 | `tests/marketdata/test_update_catchup.py` | tests/marketdata | test | 448 | Skimmed | 2026-12-28 |  |
-| 668 | `tests/marketdata/test_update_refusals.py` | tests/marketdata | test | 101 | Skimmed | 2026-12-28 |  |
+| 666 | `tests/marketdata/test_update.py` | tests/marketdata | test | 521 | Reviewed | 2026-12-29 | R-MDT-010 |
+| 667 | `tests/marketdata/test_update_catchup.py` | tests/marketdata | test | 448 | Reviewed | 2026-12-29 |  |
+| 668 | `tests/marketdata/test_update_refusals.py` | tests/marketdata | test | 101 | Reviewed | 2026-12-29 |  |
 | 669 | `tests/marketdata/test_validate.py` | tests/marketdata | test | 330 | Reviewed | 2026-12-28 | R-MDT-009 |
-| 670 | `tests/marketdata/test_yahoo.py` | tests/marketdata | test | 387 | Skimmed | 2026-12-28 |  |
+| 670 | `tests/marketdata/test_yahoo.py` | tests/marketdata | test | 387 | Reviewed | 2026-12-29 |  |
 | 671 | `tests/news/__init__.py` | tests/news | test | 0 | Reviewed | 2026-12-28 |  |
 | 672 | `tests/news/conftest.py` | tests/news | test | 3 | Reviewed | 2026-12-28 |  |
 | 673 | `tests/news/test_boundary.py` | tests/news | test | 29 | Reviewed | 2026-12-28 | R-MDT-019 |
@@ -684,35 +684,35 @@ Main at commit 2de7883. One row per tracked file (749 files). Status: Not review
 | 678 | `tests/portfolio/__init__.py` | tests/portfolio | test | 1 | Reviewed | 2026-12-28 |  |
 | 679 | `tests/portfolio/conftest.py` | tests/portfolio | test | 3 | Reviewed | 2026-12-28 |  |
 | 680 | `tests/portfolio/costs_fixture.py` | tests/portfolio | test | 8 | Reviewed | 2026-12-28 |  |
-| 681 | `tests/portfolio/test_adapters.py` | tests/portfolio | test | 222 | Skimmed | 2026-12-28 |  |
+| 681 | `tests/portfolio/test_adapters.py` | tests/portfolio | test | 222 | Reviewed | 2026-12-29 |  |
 | 682 | `tests/portfolio/test_angelone.py` | tests/portfolio | test | 193 | Reviewed | 2026-12-28 |  |
-| 683 | `tests/portfolio/test_api.py` | tests/portfolio | test | 126 | Skimmed | 2026-12-28 |  |
-| 684 | `tests/portfolio/test_book.py` | tests/portfolio | test | 229 | Skimmed | 2026-12-28 |  |
+| 683 | `tests/portfolio/test_api.py` | tests/portfolio | test | 126 | Reviewed | 2026-12-29 |  |
+| 684 | `tests/portfolio/test_book.py` | tests/portfolio | test | 229 | Reviewed | 2026-12-29 |  |
 | 685 | `tests/portfolio/test_book_random.py` | tests/portfolio | test | 51 | Reviewed | 2026-12-28 |  |
 | 686 | `tests/portfolio/test_boundary.py` | tests/portfolio | test | 94 | Reviewed | 2026-12-28 |  |
-| 687 | `tests/portfolio/test_cli_contract.py` | tests/portfolio | test | 388 | Skimmed | 2026-12-28 |  |
-| 688 | `tests/portfolio/test_config.py` | tests/portfolio | test | 112 | Skimmed | 2026-12-28 |  |
+| 687 | `tests/portfolio/test_cli_contract.py` | tests/portfolio | test | 388 | Reviewed | 2026-12-29 |  |
+| 688 | `tests/portfolio/test_config.py` | tests/portfolio | test | 112 | Reviewed | 2026-12-29 |  |
 | 689 | `tests/portfolio/test_cost_model.py` | tests/portfolio | test | 76 | Reviewed | 2026-12-28 |  |
-| 690 | `tests/portfolio/test_demerger.py` | tests/portfolio | test | 78 | Skimmed | 2026-12-28 |  |
+| 690 | `tests/portfolio/test_demerger.py` | tests/portfolio | test | 78 | Reviewed | 2026-12-29 |  |
 | 691 | `tests/portfolio/test_events.py` | tests/portfolio | test | 109 | Reviewed | 2026-12-28 |  |
-| 692 | `tests/portfolio/test_exports.py` | tests/portfolio | test | 58 | Skimmed | 2026-12-28 |  |
-| 693 | `tests/portfolio/test_fills.py` | tests/portfolio | test | 71 | Skimmed | 2026-12-28 |  |
-| 694 | `tests/portfolio/test_go_live.py` | tests/portfolio | test | 57 | Skimmed | 2026-12-28 |  |
-| 695 | `tests/portfolio/test_health.py` | tests/portfolio | test | 112 | Skimmed | 2026-12-28 |  |
-| 696 | `tests/portfolio/test_inputs.py` | tests/portfolio | test | 170 | Skimmed | 2026-12-28 |  |
-| 697 | `tests/portfolio/test_instruments.py` | tests/portfolio | test | 332 | Skimmed | 2026-12-28 |  |
-| 698 | `tests/portfolio/test_lots.py` | tests/portfolio | test | 112 | Skimmed | 2026-12-28 |  |
-| 699 | `tests/portfolio/test_mailer.py` | tests/portfolio | test | 70 | Skimmed | 2026-12-28 |  |
-| 700 | `tests/portfolio/test_probe.py` | tests/portfolio | test | 94 | Skimmed | 2026-12-28 |  |
-| 701 | `tests/portfolio/test_qa_findings.py` | tests/portfolio | test | 571 | Skimmed | 2026-12-28 |  |
+| 692 | `tests/portfolio/test_exports.py` | tests/portfolio | test | 58 | Reviewed | 2026-12-29 |  |
+| 693 | `tests/portfolio/test_fills.py` | tests/portfolio | test | 71 | Reviewed | 2026-12-29 |  |
+| 694 | `tests/portfolio/test_go_live.py` | tests/portfolio | test | 57 | Reviewed | 2026-12-29 |  |
+| 695 | `tests/portfolio/test_health.py` | tests/portfolio | test | 112 | Reviewed | 2026-12-29 |  |
+| 696 | `tests/portfolio/test_inputs.py` | tests/portfolio | test | 170 | Reviewed | 2026-12-29 |  |
+| 697 | `tests/portfolio/test_instruments.py` | tests/portfolio | test | 332 | Reviewed | 2026-12-29 |  |
+| 698 | `tests/portfolio/test_lots.py` | tests/portfolio | test | 112 | Reviewed | 2026-12-29 |  |
+| 699 | `tests/portfolio/test_mailer.py` | tests/portfolio | test | 70 | Reviewed | 2026-12-29 |  |
+| 700 | `tests/portfolio/test_probe.py` | tests/portfolio | test | 94 | Reviewed | 2026-12-29 |  |
+| 701 | `tests/portfolio/test_qa_findings.py` | tests/portfolio | test | 571 | Reviewed | 2026-12-29 |  |
 | 702 | `tests/portfolio/test_reconcile.py` | tests/portfolio | test | 187 | Reviewed | 2026-12-28 | R-PF-001 |
-| 703 | `tests/portfolio/test_routing.py` | tests/portfolio | test | 157 | Skimmed | 2026-12-28 |  |
-| 704 | `tests/portfolio/test_schedule.py` | tests/portfolio | test | 153 | Skimmed | 2026-12-28 |  |
-| 705 | `tests/portfolio/test_simulate.py` | tests/portfolio | test | 95 | Skimmed | 2026-12-28 |  |
+| 703 | `tests/portfolio/test_routing.py` | tests/portfolio | test | 157 | Reviewed | 2026-12-29 |  |
+| 704 | `tests/portfolio/test_schedule.py` | tests/portfolio | test | 153 | Reviewed | 2026-12-29 |  |
+| 705 | `tests/portfolio/test_simulate.py` | tests/portfolio | test | 95 | Reviewed | 2026-12-29 |  |
 | 706 | `tests/portfolio/test_store_sqlite.py` | tests/portfolio | test | 280 | Reviewed | 2026-12-28 | R-PF-002 |
-| 707 | `tests/portfolio/test_sync.py` | tests/portfolio | test | 546 | Skimmed | 2026-12-28 |  |
-| 708 | `tests/portfolio/test_valuation.py` | tests/portfolio | test | 45 | Skimmed | 2026-12-28 |  |
-| 709 | `tests/portfolio/test_view.py` | tests/portfolio | test | 96 | Skimmed | 2026-12-28 |  |
+| 707 | `tests/portfolio/test_sync.py` | tests/portfolio | test | 546 | Reviewed | 2026-12-29 |  |
+| 708 | `tests/portfolio/test_valuation.py` | tests/portfolio | test | 45 | Reviewed | 2026-12-29 |  |
+| 709 | `tests/portfolio/test_view.py` | tests/portfolio | test | 96 | Reviewed | 2026-12-29 |  |
 | 710 | `tests/portfolio_e2e/__init__.py` | tests/portfolio_e2e | test | 1 | Reviewed | 2026-12-28 |  |
 | 711 | `tests/portfolio_e2e/__main__.py` | tests/portfolio_e2e | test | 122 | Reviewed | 2026-12-28 |  |
 | 712 | `tests/portfolio_e2e/bench.py` | tests/portfolio_e2e | test | 335 | Reviewed | 2026-12-28 |  |
@@ -723,33 +723,48 @@ Main at commit 2de7883. One row per tracked file (749 files). Status: Not review
 | 717 | `tests/risk/conftest.py` | tests/risk | test | 3 | Reviewed | 2026-12-28 |  |
 | 718 | `tests/risk/factory.py` | tests/risk | test | 87 | Reviewed | 2026-12-28 | R-RK-014 |
 | 719 | `tests/risk/homes.py` | tests/risk | test | 77 | Reviewed | 2026-12-28 | R-RK-014 |
-| 720 | `tests/risk/test_account.py` | tests/risk | test | 420 | Skimmed | 2026-12-28 |  |
-| 721 | `tests/risk/test_adapters.py` | tests/risk | test | 228 | Skimmed | 2026-12-28 |  |
+| 720 | `tests/risk/test_account.py` | tests/risk | test | 420 | Reviewed | 2026-12-29 |  |
+| 721 | `tests/risk/test_adapters.py` | tests/risk | test | 228 | Reviewed | 2026-12-29 |  |
 | 722 | `tests/risk/test_api.py` | tests/risk | test | 88 | Reviewed | 2026-12-28 |  |
 | 723 | `tests/risk/test_boundary.py` | tests/risk | test | 90 | Reviewed | 2026-12-28 | R-RK-002 |
 | 724 | `tests/risk/test_checks.py` | tests/risk | test | 252 | Reviewed | 2026-12-28 |  |
-| 725 | `tests/risk/test_cli.py` | tests/risk | test | 338 | Skimmed | 2026-12-28 |  |
+| 725 | `tests/risk/test_cli.py` | tests/risk | test | 338 | Reviewed | 2026-12-29 |  |
 | 726 | `tests/risk/test_cli_contract.py` | tests/risk | test | 62 | Reviewed | 2026-12-28 |  |
-| 727 | `tests/risk/test_code_lock.py` | tests/risk | test | 145 | Skimmed | 2026-12-28 |  |
-| 728 | `tests/risk/test_drawdown.py` | tests/risk | test | 354 | Skimmed | 2026-12-28 |  |
+| 727 | `tests/risk/test_code_lock.py` | tests/risk | test | 145 | Reviewed | 2026-12-29 |  |
+| 728 | `tests/risk/test_drawdown.py` | tests/risk | test | 354 | Reviewed | 2026-12-29 |  |
 | 729 | `tests/risk/test_figures.py` | tests/risk | test | 29 | Reviewed | 2026-12-28 | R-RK-014 |
-| 730 | `tests/risk/test_forced.py` | tests/risk | test | 265 | Skimmed | 2026-12-28 |  |
+| 730 | `tests/risk/test_forced.py` | tests/risk | test | 265 | Reviewed | 2026-12-29 |  |
 | 731 | `tests/risk/test_health.py` | tests/risk | test | 97 | Reviewed | 2026-12-28 |  |
-| 732 | `tests/risk/test_manager.py` | tests/risk | test | 147 | Skimmed | 2026-12-28 |  |
-| 733 | `tests/risk/test_store.py` | tests/risk | test | 576 | Skimmed | 2026-12-28 |  |
+| 732 | `tests/risk/test_manager.py` | tests/risk | test | 147 | Reviewed | 2026-12-29 |  |
+| 733 | `tests/risk/test_store.py` | tests/risk | test | 576 | Reviewed | 2026-12-29 |  |
 | 734 | `tests/strategy_sdk/__init__.py` | tests/strategy_sdk | test | 0 | Reviewed | 2026-12-28 | R-SDK-011 |
-| 735 | `tests/strategy_sdk/conftest.py` | tests/strategy_sdk | test | 3 | Skimmed | 2026-12-28 |  |
-| 736 | `tests/strategy_sdk/helpers.py` | tests/strategy_sdk | test | 122 | Skimmed | 2026-12-28 |  |
-| 737 | `tests/strategy_sdk/test_blocks.py` | tests/strategy_sdk | test | 478 | Skimmed | 2026-12-28 |  |
-| 738 | `tests/strategy_sdk/test_boundary.py` | tests/strategy_sdk | test | 48 | Skimmed | 2026-12-28 |  |
+| 735 | `tests/strategy_sdk/conftest.py` | tests/strategy_sdk | test | 3 | Reviewed | 2026-12-29 |  |
+| 736 | `tests/strategy_sdk/helpers.py` | tests/strategy_sdk | test | 122 | Reviewed | 2026-12-29 |  |
+| 737 | `tests/strategy_sdk/test_blocks.py` | tests/strategy_sdk | test | 478 | Reviewed | 2026-12-29 |  |
+| 738 | `tests/strategy_sdk/test_boundary.py` | tests/strategy_sdk | test | 48 | Reviewed | 2026-12-29 |  |
 | 739 | `tests/strategy_sdk/test_contract.py` | tests/strategy_sdk | test | 63 | Reviewed | 2026-12-28 |  |
-| 740 | `tests/strategy_sdk/test_hardening.py` | tests/strategy_sdk | test | 284 | Skimmed | 2026-12-28 |  |
-| 741 | `tests/strategy_sdk/test_health.py` | tests/strategy_sdk | test | 85 | Skimmed | 2026-12-28 |  |
-| 742 | `tests/strategy_sdk/test_loader.py` | tests/strategy_sdk | test | 436 | Skimmed | 2026-12-28 |  |
-| 743 | `tests/strategy_sdk/test_params.py` | tests/strategy_sdk | test | 90 | Skimmed | 2026-12-28 |  |
-| 744 | `tests/strategy_sdk/test_pipeline.py` | tests/strategy_sdk | test | 734 | Skimmed | 2026-12-28 |  |
-| 745 | `tests/strategy_sdk/test_runner.py` | tests/strategy_sdk | test | 82 | Skimmed | 2026-12-28 |  |
-| 746 | `tests/strategy_sdk/test_state_context.py` | tests/strategy_sdk | test | 131 | Skimmed | 2026-12-28 |  |
-| 747 | `tests/strategy_sdk/test_store.py` | tests/strategy_sdk | test | 139 | Skimmed | 2026-12-28 |  |
-| 748 | `tests/strategy_sdk/test_strategy.py` | tests/strategy_sdk | test | 68 | Skimmed | 2026-12-28 |  |
-| 749 | `tests/strategy_sdk/test_types.py` | tests/strategy_sdk | test | 44 | Skimmed | 2026-12-28 |  |
+| 740 | `tests/strategy_sdk/test_hardening.py` | tests/strategy_sdk | test | 284 | Reviewed | 2026-12-29 |  |
+| 741 | `tests/strategy_sdk/test_health.py` | tests/strategy_sdk | test | 85 | Reviewed | 2026-12-29 |  |
+| 742 | `tests/strategy_sdk/test_loader.py` | tests/strategy_sdk | test | 436 | Reviewed | 2026-12-29 |  |
+| 743 | `tests/strategy_sdk/test_params.py` | tests/strategy_sdk | test | 90 | Reviewed | 2026-12-29 |  |
+| 744 | `tests/strategy_sdk/test_pipeline.py` | tests/strategy_sdk | test | 734 | Reviewed | 2026-12-29 |  |
+| 745 | `tests/strategy_sdk/test_runner.py` | tests/strategy_sdk | test | 82 | Reviewed | 2026-12-29 |  |
+| 746 | `tests/strategy_sdk/test_state_context.py` | tests/strategy_sdk | test | 131 | Reviewed | 2026-12-29 |  |
+| 747 | `tests/strategy_sdk/test_store.py` | tests/strategy_sdk | test | 139 | Reviewed | 2026-12-29 |  |
+| 748 | `tests/strategy_sdk/test_strategy.py` | tests/strategy_sdk | test | 68 | Reviewed | 2026-12-29 |  |
+| 749 | `tests/strategy_sdk/test_types.py` | tests/strategy_sdk | test | 44 | Reviewed | 2026-12-29 |  |
+| 750 | `tests/campaign/README.md` | tests/campaign | test | 12 | Reviewed | 2026-12-29 |  |
+| 751 | `tests/campaign/__init__.py` | tests/campaign | test | 1 | Reviewed | 2026-12-29 |  |
+| 752 | `tests/campaign/__main__.py` | tests/campaign | test | 137 | Reviewed | 2026-12-29 | R2-027, R2-028, R2-029 |
+| 753 | `tests/campaign/bench.py` | tests/campaign | test | 369 | Reviewed | 2026-12-29 | R2-025, R2-026, R2-030 |
+| 754 | `tests/campaign/progress.md` | tests/campaign | test | 755 | Reviewed | 2026-12-29 |  |
+| 755 | `tests/campaign/suite_001/__init__.py` | tests/campaign | test | 13 | Reviewed | 2026-12-29 |  |
+| 756 | `tests/campaign/suite_001/backtest.py` | tests/campaign | test | 1994 | Reviewed | 2026-12-29 |  |
+| 757 | `tests/campaign/suite_001/engine.py` | tests/campaign | test | 2123 | Reviewed | 2026-12-29 |  |
+| 758 | `tests/campaign/suite_001/evaluator.py` | tests/campaign | test | 905 | Reviewed | 2026-12-29 |  |
+| 759 | `tests/campaign/suite_001/hpo_sdk.py` | tests/campaign | test | 2397 | Reviewed | 2026-12-29 |  |
+| 760 | `tests/campaign/suite_001/marketdata.py` | tests/campaign | test | 2049 | Reviewed | 2026-12-29 |  |
+| 761 | `tests/campaign/suite_001/marketdata_data.py` | tests/campaign | test | 1202 | Reviewed | 2026-12-29 |  |
+| 762 | `tests/campaign/suite_001/portfolio.py` | tests/campaign | test | 1794 | Reviewed | 2026-12-29 |  |
+| 763 | `tests/campaign/suite_001/risk.py` | tests/campaign | test | 1490 | Reviewed | 2026-12-29 |  |
+| 764 | `tests/campaign/suite_001/system.py` | tests/campaign | test | 29 | Reviewed | 2026-12-29 |  |

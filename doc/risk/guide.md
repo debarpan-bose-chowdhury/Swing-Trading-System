@@ -126,7 +126,7 @@ is listed at once. A half-saved file is refused as not valid JSON; it is never r
 | `liquidity.advDays` | whole number ≥ 1 (`20`) | Sessions the average traded value (median of close × volume) is taken over | `LIQUIDITY` |
 | `liquidity.maxParticipationPct` | a fraction per bucket | A buy is at most this share of that average; no average known is no buy | `LIQUIDITY` |
 | `surveillance.blockEntryBandPct` | 2, 5, 10 or 20 (percent, not a fraction) | No buy of a stock whose price band is this or tighter | `SURVEILLANCE` |
-| `surveillance.exitOn` | list of `"GSM"`, `"T2T"` | A held stock on one of these lists is sold whole (GSM, T2T and ASM from stage 1 block a buy; ASM stage 0 is NSE's unreadable stage) | `RISK_SURVEILLANCE` |
+| `surveillance.exitOn` | list of `"GSM"`, `"T2T"` | A held stock on one of these lists is sold whole (GSM, T2T and ASM each block a buy, ASM at any stage, an unreadable one too) | `RISK_SURVEILLANCE` |
 | `surveillance.maxListAgeDays` | whole number ≥ 0 (`3`) | Trading days the newest stored lists may be old; older (or none) refuses every buy and makes no surveillance sell | `NO_SURVEILLANCE_DATA` |
 | `doNotTrade` | NSE symbols in capitals (`["M&M"]`) | Never bought | `DO_NOT_TRADE` |
 
@@ -268,7 +268,8 @@ Per portfolio and day, in this order:
 2. **The risk manager's sells.** Held strategy stocks on an `exitOn` list are sold whole (`RISK_SURVEILLANCE`). Then, if the
    holdings left after the strategy's sells are worth more than the invested cap × NAV, the excess is sold: holdings with no
    stop first (largest first), then by rupees at risk down to the stop, ties going to the smaller cap bucket, then the ticker;
-   whole stocks while they fit the excess, then one trim if it reaches the top-up minimum, else a warning `CAP_NOT_REACHED`.
+   whole stocks while they fit the excess, then one trim if it reaches the top-up minimum, else a warning `CAP_NOT_REACHED`. A stock with no close today counts
+   at its last close but can't be sold: what it alone keeps above the cap is warned `CAP_NOT_REACHED` too.
    The reason names the cap that binds: `RISK_DRAWDOWN`, `RISK_VOLATILITY` or `RISK_INVESTED_CAP`. A strategy buy of the same
    stock is refused `RISK_OVERRIDE`; a strategy sell at least as large goes out instead, a smaller one is `MERGED`
    (`MERGED_INTO_RISK_SELL`: its shares are part of the risk sell).
@@ -280,7 +281,7 @@ Per portfolio and day, in this order:
    verdict names the last one that cut it. A malformed order or a second order for one stock is refused `BAD_ORDER`.
 
 Warnings you may see: `SURVEILLANCE_STALE` (lists too old: no buys, no surveillance sells), `NO_ROW:<stock>` (no close today: kept,
-never sold on a missing price), `UNKNOWN_BUCKET:<stock>`, `NO_ADV:<stock>`, `OWN_PART_FLAGGED:<stock>` (your own holding is on an
+never sold on a missing price, and still counted in the invested and heat caps at its last close), `UNKNOWN_BUCKET:<stock>`, `NO_ADV:<stock>`, `OWN_PART_FLAGGED:<stock>` (your own holding is on an
 exit list: not sold, your call), `CAP_NOT_REACHED:<rupees>`, `NO_CAPITAL`, `SMALL_SELL:<stock>` (a partial sale
 below the smallest top-up: its charges weigh much; it is still sent).
 

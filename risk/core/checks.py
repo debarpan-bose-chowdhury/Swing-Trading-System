@@ -24,16 +24,26 @@ def shares(rupees: float, price: float) -> int:
     return max(0, math.floor(rupees / price + EPS))
 
 
+def value_per_share(holding: Holding) -> float:
+    """What a share counts for in invested and heat: today's close, else the mark NAV values it at (ADR 0015)."""
+    if is_price(holding.close):
+        return holding.close
+    mark = holding.mark
+    if mark is None or not (math.isfinite(mark) and mark >= 0):  # 0: shares that cost nothing and never had a close
+        raise ValueError(f"facts: holding {holding.ticker!r} has no close and no value (mark {mark!r}): adapter fault")
+    return mark
+
+
 def heat_per_share(holding: Holding) -> float:
-    """Rupees at risk per share of a priced holding: down to its stop, or the whole close when it has none."""
-    _require(holding.close is not None, "a holding without a close")
-    return holding.close if holding.stop is None else max(holding.close - holding.stop, 0.0)
+    """Rupees at risk per share of a holding: down to its stop, or its whole value when it has none."""
+    value = value_per_share(holding)
+    return value if holding.stop is None else max(value - holding.stop, 0.0)
 
 
 @dataclass
 class State:
-    """The strategy part during one review. invested and heat count priced holdings only (a holding with no close is warned
-    NO_ROW and cannot be valued); cash_room is cash less the buffer, plus net sale proceeds, less what buys spent."""
+    """The strategy part during one review. invested and heat count every holding, one with no close today (warned
+    NO_ROW) at the mark NAV values it at; cash_room is cash less the buffer, plus net sale proceeds, less what buys spent."""
 
     account: Account
     facts: Facts
@@ -69,10 +79,9 @@ class State:
             if h.close is not None and session is not None and h.close != session:
                 raise ValueError(f"facts: holding {h.ticker!r} has close {h.close!r} but the session has {session!r} (adapter fault)")
             state.positions[h.ticker], state.held[h.ticker] = h, h.qty
-            if is_price(h.close):
-                state.invested += h.qty * h.close
-                state.heat += h.qty * heat_per_share(h)
-            else:
+            state.invested += h.qty * value_per_share(h)
+            state.heat += h.qty * heat_per_share(h)
+            if not is_price(h.close):
                 state.warn(f"NO_ROW:{h.ticker}")
         return state
 
@@ -111,7 +120,8 @@ class State:
         return frozenset(self.account.do_not_trade) | surv.entry_blocked | banded
 
     def sell(self, ticker: str, qty: int) -> None:
-        """Takes qty of a strategy holding off; a priced one frees invested value and heat and adds proceeds net of charges."""
+        """Takes qty of a strategy holding off; a priced one frees invested value and heat and adds proceeds net of charges.
+        One with no close today can't trade, so it frees nothing."""
         h = self.positions[ticker]
         self.held[ticker] -= qty
         if is_price(h.close):

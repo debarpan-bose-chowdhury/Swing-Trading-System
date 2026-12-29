@@ -503,13 +503,13 @@ else:
     check(not got["odd"], f"bands other than 2/5/10/20 on {got['day']}: {got['odd']}", "a band of 0 or 1 would block a buy wrongly")
 
 
-# ports.py:52-61 and guide §4 surveillance.exitOn: an ASM name blocks entry only from stage 1; stage 0 is "NSE's unreadable stage", so
-# such a name stays buyable: on the newest day there should be none
-@case("S1-RK-016", area=AREA, angle="market", title="No ASM name sits at the unreadable stage 0 on the newest lists",
-      expected="no ASM row with stage 0 on the newest stored day (stage 0 is buyable: the review cannot block it)",
+# ports.py Surveillance.of and risk ADR 0015: every ASM name blocks entry, one whose stage NSE's list doesn't show readably (0) too
+@case("S1-RK-016", area=AREA, angle="market", title="Every ASM name on the newest lists blocks a buy, whatever its stage",
+      expected="the review's surveillance facts for the newest stored day block entry for every ASM name, stage 0 included",
       needs=("MARKETDATA_HOME",))
 def asm_stage_zero(ctx: Context) -> None:
     code = r'''
+from risk.core.ports import Surveillance
 from marketdata.api import MarketData
 with MarketData.open() as md:
     rows = md.surveillance()
@@ -518,14 +518,14 @@ if rows.empty:
 else:
     day = str(rows.date.max())
     asm = rows[(rows.date == day) & (rows.list == "ASM")]
-    zero = sorted(str(s) for s, v in zip(asm.symbol, asm.stage) if str(v).strip() in ("0", "0.0"))
-    print(json.dumps({"day": day, "zero": zero[:15], "n": len(zero)}))
+    blocked = Surveillance.of(day, {"ASM": dict(zip(asm.symbol, asm.stage))}, 0).entry_blocked
+    free = sorted(set(map(str, asm.symbol)) - blocked)
+    print(json.dumps({"day": day, "free": free[:15], "n": len(free)}))
 '''
-    got = ctx.api("marketdata", code, env=_clean(ctx))
+    got = ctx.api("risk", code, env=_clean(ctx))
     if got.get("skip"):
         raise Skip("no surveillance lists stored yet")
-    check(got["n"] == 0, f"{got['n']} ASM names at stage 0 on {got['day']} (e.g. {got['zero']}): each is buyable",
-          "read NSE's stage (marketdata/providers/nse_site.py _stage) or block a stage-0 ASM name from entry")
+    check(got["n"] == 0, f"{got['n']} ASM names on {got['day']} (e.g. {got['free']}) do not block a buy", "Surveillance.of must block every ASM name")
 
 
 # guide §4 surveillance.maxListAgeDays: lists older than this refuse every buy (NO_SURVEILLANCE_DATA); marketdata.py:72-82 age

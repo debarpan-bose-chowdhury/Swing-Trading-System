@@ -53,8 +53,8 @@ def facts_for(portfolio: str, asof: str, holdings_stops: Mapping[str, float | No
               charges_cfg: Mapping | None = None, home_record: Path | None = None, md=None) -> Facts:  # noqa: ANN001 - a marketdata.api.MarketData
     """One portfolio's facts on the session asof (the record as of the end of asof: a rerun of an earlier day sees nothing
     recorded for later days, as the live run's own book). The strategy part only: NAV and cash without the
-    own part, whose tickers go in own; holdings at the session's raw close (None when the store has no row: then not in closes)
-    with the stop holdings_stops gives (None when absent); closes, ADV (median close x volume over account.liquidity_adv_days rows)
+    own part, whose tickers go in own; holdings at the session's raw close (None when the store has no row: then not in closes),
+    the price NAV values them at and the stop holdings_stops gives (None when absent); closes, ADV (median close x volume over account.liquidity_adv_days rows)
     and buckets (market data's live cap buckets) for every held ticker and every candidate (what the strategy may buy); the surveillance lists and the
     weekly rebalance dates; charges from charges_cfg (a portfolio config naming costsFile and segmentCosts; None: the
     portfolio's own config, portfolio.api.charges). md: an open
@@ -69,7 +69,7 @@ def facts_for(portfolio: str, asof: str, holdings_stops: Mapping[str, float | No
             surveillance = market.surveillance(view, asof)
         part = record.strategy_part(asof, px.closes, px.last)
         rebalance = market.rebalance_days(view, part.twr[0][0], asof)
-    holdings = tuple(Holding(t, q, px.closes.get(t), holdings_stops.get(t)) for t, q in sorted(part.qty.items()))
+    holdings = tuple(Holding(t, q, px.closes.get(t), holdings_stops.get(t), part.mark[t]) for t, q in sorted(part.qty.items()))
     return Facts(asof, part.nav, part.cash, holdings, part.own, part.twr, rebalance, px.closes, px.adv_value, bucket, surveillance,
                  Charges(charges_cfg))
 

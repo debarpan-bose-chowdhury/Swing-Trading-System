@@ -1,0 +1,55 @@
+# Review findings, second pass
+
+Started 2026-12-29 on commit 50cee57. Nothing here is fixed: each one is discussed with Deba first.
+Checked: "run" = shown by running the code; "read" = seen in the text only, still to be proved.
+The ids R-EN, R-PF and so on in progress.md come from the first pass; their descriptions are not in this repository.
+
+| Id | File | Severity | Checked | Finding |
+|---|---|---|---|---|
+| R2-001 | `tests/netguard.py` | low | run | The network block lets `socket.gethostbyname` and UDP `sendto` through, though CONVENTIONS section 10 says name lookups are refused. |
+| R2-002 | `tests/cli_run.py` | low | run | `run()` gives the text back as the exit code for `SystemExit("text")`; Python itself exits 1 and prints it on stderr. |
+| R2-003 | `.gitignore` | medium | run | `portfolio.sqlite`, `risk.sqlite`, `marketdata.duckdb`, `cash_flows.csv`, `seed_positions.csv`, `account.json` and `graphify-out/` are not ignored, and the repository is public. The homes sit outside it, so this is a second guard only. |
+| R2-004 | `README.md`, `.env.example` | low | run | No code loads `.env` or `analyst.env`; they work only through the shell or Docker. Market data and the portfolio read the credentials file. The old `C:\ProgramData\ticker-pipeline` path is still named. |
+| R2-005 | `.github/workflows/build.yml`, `.github/workflows/ci-cd.yml` | low | run | No `concurrency` group, so two pushes can deploy at once; no dependabot config. |
+| R2-006 | `.github/workflows/ci-cd.yml`, `.github/workflows/image-scan.yml` | medium | read | CLOSED 2026-12-29: Deba keeps it as it is. The shared workflows are called at `@main` while they are given registry secrets. CONVENTIONS section 16 records this as Deba's decision, so it is a risk to confirm, not a defect. |
+| R2-007 | `.github/workflows/ci-cd.yml` | low | read | The CI job installs with an unpinned `pip install`, not the lock. |
+| R2-008 | `pyproject.toml` | low | read | `packages.find` lists app, marketdata, portfolio and risk only, though app imports evaluator and strategy_sdk, and marketdata imports news. Matters only for a non-editable install. |
+| R2-009 | `tests/regression.py` | low | read | A suite has no time limit, and a run with no coverage data raises instead of writing a summary. |
+| R2-010 | `tests/pids.py` | low | read | Windows can reuse the process id that `dead_pid` returns, so a lock test could fail by chance. |
+| R2-011 | `tests/test_one_place.py` | low | read | The one-place check skips evaluator, health, news and strategy_sdk for `risk.json`, and leaves out `portfolio/config.json`, news and most of `marketdata/config.json`. |
+| R2-012 | `.claude/settings.local.json` | low | run | A personal settings file is tracked in git, with rules for files that no longer exist (`app/data/analyst`). |
+| R2-013 | `marketdata/services/compare.py` | low | run | `split_check` accepts a jump within 25% of the ratio, so for bonuses of 1:3 and smaller an already adjusted series is reported as "unadjusted". Affects the `verify` report only, not stored prices. |
+| R2-014 | `README.md` | medium | run | The health service section says to start it with `python -m app`, which exits 1 with a usage error. The command is `python -m health serve`. |
+| R2-015 | `doc/strategy_sdk/tutorial.md` | low | read | Step 9 says paper signals are under `app\data\risk\paper\`; the Engine writes them under `ENGINE_HOME`. |
+| R2-016 | `doc/CONVENTIONS.md` | low | run | Says there are eight uv projects; there are eleven (app, evaluator and health are missing). The first line and the first-party list leave out evaluator and health too. |
+| R2-017 | `pyproject.toml` | low | run | `known-first-party` leaves out evaluator. |
+| R2-018 | `uv.lock`, `app/uv.lock`, `backtest/uv.lock` | low | run | 20 packages differ in version between the locks. The Engine runs python-dateutil 4.0.0 and the backtest 2.9.0, a major version apart. Effect on results not tested. |
+| R2-019 | `risk/core/ports.py` | medium | read | FIXED 2026-12-29 (Deba: block it; risk ADR 0015), not committed. A stock on NSE's ASM list whose stage cannot be read (stored as 0) may still be bought; a GSM stock with an unreadable stage is blocked. Documented, so a decision for Deba: block it, or keep it. |
+| R2-020 | `risk/cli.py` | low | read | `risk verify` exits 0 when a strategy's code changed since accept; it only prints it. The daily run would stop. The tests expect this. |
+| R2-021 | `risk/core/checks.py` | high | run | FIXED 2026-12-29 (Deba: count it; risk ADR 0015), not committed. A holding with no close today (suspended) counts in NAV but not in the invested or heat totals. With 50% invested and a 50% cap, a buy of 50,000 is refused; with one holding suspended the same buy is approved and exposure becomes 55%. The invested, drawdown and volatility caps share that total. The docs say only priced holdings count, not that a cap can be passed. |
+| R2-022 | `tests/app/fixtures/old_overlays/simple.json`, `tests/app/fixtures/old_overlays/simple_keep30.json`, `tests/app/fixtures/old_overlays/simple_no_small.json` | low | run | Dead files: no tracked file names the folder and no code reads `tests/app/fixtures`. |
+| R2-023 | `tests/hpo/test_cli.py` | medium | run | A test needs the committed `hpo/tries.json` to hold exactly 74 tries, all from the two old names. The ledger is meant to grow and be committed, so the first new try of a real study makes the test, and CI, fail. Checked in memory with one added try. |
+| R2-024 | `tests/hpo/test_swing_adapter.py` | low | run | `test_config_fingerprint_sees_the_strategy_s_files` adds a line to the shared sample strategy's `book.py` and restores only the settings file, so later tests in the session run on a changed strategy. |
+| R2-025 | `tests/campaign/bench.py` | medium | run | The read-only guard applies only when all five homes are the real ones. A read case that redirects one home could run `portfolio sync` on the real portfolio. Every case in suite 1 was read: none does this. Fix before suite 2 is written. |
+| R2-026 | `tests/campaign/bench.py` | medium | run | The summary says amounts and quantities are hidden and that it can be shared. "bought 1200 RELIANCE", "cash 9500.25" and "cash 1,00,000" pass through unchanged: only plain numbers of five digits or more, and amounts with a rupee mark, are hidden. |
+| R2-027 | `tests/campaign/__main__.py` | medium | run | `--fresh` ignores a failed delete. With `results.jsonl` open in another program, the old results stay and their cases are counted as finished. |
+| R2-028 | `tests/campaign/__main__.py` | low | run | An unknown word after `--only` runs no case and exits 0, as if all had passed. |
+| R2-029 | `tests/campaign/__main__.py` | low | read | The 20:00 to midnight window is checked only at the start, so a long run can go on into it and report the scheduled tasks' own writes as defects. |
+| R2-030 | `tests/campaign/bench.py` | low | run | The check on the real homes does not see the databases' `-wal` files, and the tables by angle and by area leave out case errors. |
+| R2-031 | `marketdata/services/backfill.py` | low | read | A backfill resumed during the index step asks 2007 to 2010 again (about 25 minutes here): their holidays are inferred only after that step, so each still counts as a missing session. |
+| R2-032 | `tests/campaign/` | low | run | The branch fails two convention tests that main passes: README.md, progress.md and findings.md sit outside `doc/` (`test_one_doc_root`), and five `noqa` lines give no reason (`test_exceptions_have_reasons`). Fix before the branch is merged. |
+| R2-033 | `tests/app/test_live_run.py` | medium | run | `test_a_session_that_hangs_is_stopped_and_the_run_goes_on` fails on Windows, on main too: the pretend strategy writes a file, which the low integrity level refuses, so it stops with an error and never hangs. Stopping a hung session is therefore not proved on Windows, where the Engine runs. |
+| R2-034 | `tests/app/test_health.py` | low | run | `test_a_status_file_or_calendar_that_does_not_read` fails on a machine that has a market data store, on main too: it expects none, and without `MARKETDATA_HOME` the default `C:\MarketData` is read. |
+| R2-035 | `tests/backtest/engine/test_holdout.py` | medium | run | `test_seeded_repo_file` needs `start` in the committed `backtest/holdout.json` to be empty, so the start Deba pinned (2024-12-11) makes the test, and CI, fail once it is committed. |
+| R2-036 | `tests/marketdata/test_health.py` | low | run | `test_beast_without_a_store_fails_and_names_the_home` fails on a machine with the "MarketData Update" task installed, on main too: the report then holds a scheduled task check the test does not expect. |
+| R2-037 | `marketdata/providers/yahoo.py`, `marketdata/services/backfill.py` | medium | run | When Yahoo fails for part of a batch, the missing stocks are taken as having no corporate actions, no issue is logged and the span is marked as checked, so no later backfill asks again. In the 2026-12-29 rebuild 100 stocks that still trade got "possibly delisted" and all 100 answered an hour later; the store lacks 47 dividends in 23 of them, and 2 small 1.05 adjustments (JISLJALEQS 2011-11-08, JUBLPHARMA 2010-11-25). |
+
+## Checks with no finding
+
+- All 11 locks: every package comes from PyPI, every file has a hash, and `uv lock --check` passes for each.
+- Every test that CONVENTIONS names exists.
+- Tutorial step 1 (`new`, then `check`) works in an empty strategy folder.
+- `marketdata/providers/yahoo.py`: no defect found by reading; how a row with a missing volume is treated still needs a case.
+- The 8 risk test files that were only skimmed (2,473 lines): read in full, no defect in the tests themselves. No test covers a buy while a holding is suspended (R2-021).
+- The app, hpo, marketdata and backtest test files: read, no other defect in the tests themselves. Four long frozen marketdata files were seen only in part.
+- The 747 cases of suite 1: read, not run. Every case that redirects a home and is marked as reading only runs read-only commands.
