@@ -56,7 +56,7 @@ def main(argv: list[str] | None = None) -> int:
     mode.add_argument("--continue", dest="resume", action="store_true",
                       help="carry on: run again every case not yet passed or failed (skipped ones too, once the PC has what they need)")
     mode.add_argument("--fresh", action="store_true", help="drop this suite's results and sandbox and start it again")
-    p.add_argument("--only", nargs="*", default=[], help="case ids, areas or angles")
+    p.add_argument("--only", nargs="*", default=[], help="case ids, areas or angles (a word that is an area picks the area)")
     p.add_argument("--list", action="store_true", help="print the suite's cases and stop")
     p.add_argument("--anytime", action="store_true", help="run during the scheduled tasks' window (20:00-23:59 IST) as well")
     args = p.parse_args(argv)
@@ -67,7 +67,8 @@ def main(argv: list[str] | None = None) -> int:
     cases = [c for c in CASES.values() if c.id.startswith(f"S{args.suite}-")]
     if args.only:
         want = set(args.only)
-        cases = [c for c in cases if {c.id, c.area, c.angle} & want]
+        areas = {c.area for c in cases}  # a word that names an area picks that area only ("data" is an area and an angle)
+        cases = [c for c in cases if c.id in want or c.area in want or (c.angle in want and c.angle not in areas)]
     if args.list:
         for c in cases:
             print(f"{c.id}\t{c.angle}\t{c.area}\t{'sandbox' if c.writes else 'real'}\t{c.title}")
