@@ -151,7 +151,7 @@ Shipped overlays:
 | File | What it changes |
 |---|---|
 | `backtest/config/compare/pit_0.json`, `pit_50.json`, `pit_100.json` | Point-in-time universe with a write-off share of 0, 0.5 and 1.0. |
-| `backtest/config/compare/today.json` | Today's names (biased upward), write-off 0. |
+| `backtest/config/compare/today.json` | Today's names (biased upward), write-off 0. Needs a market cap list: exit 3 until `marketdata update` has run once. |
 | `backtest/config/vol_adjusted_monthly.json` | momentum_rotation on its `vol_adjusted_monthly` settings (monthly 12-1 momentum over volatility, 10 stocks a group, wide stops; the account's limits still apply). |
 | `backtest/config/vol_adjusted_monthly_keep30.json`, `vol_adjusted_monthly_no_small.json` | Stacked on `vol_adjusted_monthly.json`: hold while in the top 30; no small caps. Each sets its own `strategy.label`. |
 | `backtest/config/ablate/` | One layer of the default strategy switched off each (`shipped`, `no_drawdown`, `no_stops`, `no_drawdown_no_stops`, `no_heat_cap`, `cash_in_bear`, `half_slippage`, `same_strategy_12_1`; `no_drawdown`, `no_heat_cap`, `no_stops` and `no_drawdown_no_stops` name an account copy in `backtest/config/accounts/`; the two without stops also lift the heat cap, which reads the stop distance). |

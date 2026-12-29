@@ -225,6 +225,8 @@ def validate(cfg: dict, start: str | None, end: str | None, open_holdout: bool =
     dates = list(idx.Date)
     if not dates:
         raise bt_data.MissingInput(f"no {bt_data.INDEX_NAME} index in the market data store; run python -m marketdata backfill first")
+    if cfg["universe"]["mode"] == "today" and not any(md.universe("live").values()):  # here, not after a compare's other cases have run
+        raise bt_data.MissingInput("universe.mode today needs today's names and no market cap list is stored; run python -m marketdata update first")
     holdout = holdout_of(cfg)
     hstart, _ = holdout.peek_start(dates[-1])
     end = end or cfg["window"]["end"]

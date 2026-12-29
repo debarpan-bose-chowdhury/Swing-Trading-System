@@ -122,8 +122,8 @@ def check() -> int:
         try:
             md = bt_data.open_market()
         except MissingInput as e:
-            print(f"checks: check ok (no market data store yet: {e}; run python -m marketdata backfill before --scan)")
-            return cli.OK
+            print(f"checks: {e}", file=sys.stderr)
+            return cli.exit_code(e)
         live = md.universe("live")
         print(f"checks: check ok (universe {({b: len(live.get(b, [])) for b in names})})")
         return cli.OK

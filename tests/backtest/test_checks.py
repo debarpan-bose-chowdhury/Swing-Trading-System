@@ -107,9 +107,10 @@ class StageTests(TreeCase):
         self.assertFalse(rep["dividendsLoaded"])
         self.assertEqual(rep["anomalies"], {})
 
-    def test_scan_without_a_store_is_exit_3(self):
+    def test_check_and_scan_without_a_store_are_exit_3(self):
         with patch.dict("os.environ", {"MARKETDATA_HOME": str(self.root / "nothing")}), patch("backtest.config.load", return_value=self.cfg):
             self.assertEqual(checks.main(["--scan"]), 3)
+            self.assertEqual(checks.main(["--check"]), 3)  # no store is no pass (S1-BT-102)
 
     def test_check_never_writes(self):
         with patch("backtest.config.load", return_value=self.cfg):

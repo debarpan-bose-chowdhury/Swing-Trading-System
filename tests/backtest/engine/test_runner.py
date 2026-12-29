@@ -346,7 +346,7 @@ class Cli(Runner):
         self.assertTrue(all(len(r["fills"]) > 5 for r in got.values()))
         self.assertEqual(sorted(Path("backtest/data/runs").glob("*.html")), [p.with_suffix(".html") for p in written])  # a page per case
         for p in written:
-            self.assertIn(f"run: wrote {p.with_suffix('.html')}", out)
+            self.assertIn(f"run: wrote {p.with_suffix('.html').resolve()}", out)  # load_config resolves every path
         for label in ("plain", "old_cash"):
             self.assertIn(f"\n{label}", out)
         self.assertIn("2 cases on 2 process(es)", out)
@@ -394,7 +394,7 @@ class Cli(Runner):
         page = path.with_suffix(".html").read_text(encoding="utf-8")
         self.assertIn(f"<title>{runner.report.e(r['headline'])}</title>", page)
         self.assertIn(f'<p class="sub">{WEEKLY} (momentum_rotation, version 1.0.0) · ', page)  # the label heads the line under the verdict
-        self.assertIn(f"run: wrote {path.with_suffix('.html')}", out)
+        self.assertIn(f"run: wrote {path.with_suffix('.html').resolve()}", out)
         self.assertEqual(r["holdout"], "not opened")
         self.assertEqual(r["verdict"]["holdout"], "not opened")
         self.assertTrue(r["labels"][0].startswith("Holdout locked"))
@@ -402,7 +402,7 @@ class Cli(Runner):
         self.assertIn(runner.TODAY_LABEL, r["labels"])
         self.assertTrue(Path(f"{path.with_suffix('')}_trades.csv").exists())
         self.assertIn("independent accounting check", out)
-        self.assertIn(f"run: wrote {path}", out)
+        self.assertIn(f"run: wrote {path.resolve()}", out)
 
     def test_compare_overlays_set_the_write_off_share(self):
         want = {"pit_0": ("pit", 0.0), "pit_50": ("pit", 0.5), "pit_100": ("pit", 1.0), "today": ("today", 0.0)}
@@ -506,6 +506,13 @@ class TriCoverage(Runner):
         self.assertNotIn(self.days[500], err)  # the first gap is named
         holed(range(450, 450 + n), range(300, 320))  # n inside the span; a long gap before the run's start is not its concern
         self.assertEqual(self.simulate()["benchmark"], "tri")
+
+    def test_todays_names_without_a_market_cap_list_are_refused_before_any_case_runs(self):
+        """A store filled by a backfill holds no cap list until its first update (S1-BT-094)."""
+        self.market.clear("market_caps")
+        cfg = runner.load_config()
+        with patch.dict(cfg["universe"], {"mode": "today"}), self.assertRaisesRegex(bt_data.MissingInput, "market cap list .* marketdata update"):
+            runner.validate(cfg, None, None)
 
     def test_a_gap_within_benchmark_max_gap_is_accepted(self):
         n = bt_data.BENCHMARK_MAX_GAP
