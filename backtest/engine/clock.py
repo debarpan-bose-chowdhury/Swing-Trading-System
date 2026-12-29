@@ -4,7 +4,7 @@ from datetime import date
 
 from backtest.data import BENCHMARK_MAX_GAP
 from backtest.engine.feed import Feed
-from marketdata.core.calendar import Calendar
+from marketdata.api import Calendar
 
 
 def sessions(cal: Calendar, feed: Feed, start: str, end: str | None) -> list[str]:

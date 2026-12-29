@@ -49,7 +49,7 @@ def _fresh(cfg: dict, env: Mapping[str, str], now: datetime) -> dict:
         found = health(cfg, env, now)
     except Busy as e:
         return _check("store fresh", "fresh", "unknown", f"the update holds the store: {e}")
-    except (ValueError, OSError) as e:  # the home refused, a store a migration has not reached yet
+    except Exception as e:  # noqa: BLE001 - the home refused, a store a migration has not reached yet, a damaged file: the report says so
         return _check("store fresh", "fresh", "failed", str(e))
     code, said = verdict(found)
     st, line = found.status, "; ".join(said)

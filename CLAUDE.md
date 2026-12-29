@@ -38,7 +38,7 @@ Full setup: `doc/LOCAL_SETUP.md`.
 
 ## Market data (sibling `marketdata/`, owns every price, action, list and calendar)
 - Docs: `doc/marketdata/guide.md`, `doc/marketdata/architecture.md`, `doc/marketdata/adr/`. Install: `uv sync --project marketdata`.
-- Commands: `uv run --project marketdata python -m marketdata update [--scheduled] | backfill [--from D] [--to D] | check | status [--json] | verify | import-tri FILE | recheck-actions [--apply] | add-action SYMBOL DAY KIND [SIZE] [--confirm] | schedule --install|--show|--remove | clear-refusal smartapi`. Tests: `uv run --project marketdata pytest -c marketdata/pyproject.toml tests/marketdata -q`.
+- Commands: `uv run --project marketdata python -m marketdata update [--scheduled] | backfill [--from D] [--to D] | check | status [--json] | verify | import-tri FILE | recheck-actions [--apply] | add-action SYMBOL DAY KIND [SIZE] [--confirm] | schedule --install|--show|--remove | clear-refusal smartapi | health [--json] [--ci] [--dry-run]`. Tests: `uv run --project marketdata pytest -c marketdata/pyproject.toml tests/marketdata -q`.
 - A split only the prices show, and a large move of a liquid stock, are checked with `news/` before anything is stored (marketdata ADR 0007).
 - `marketdata/` imports nothing from `app/`, `backtest/` or `hpo/`; `marketdata/core/` imports only the standard library, pandas, numpy and `marketdata.core` (`tests/marketdata/test_boundary.py`). DuckDB code stays in `marketdata/storage/` (`duckdb_store.py`, `migrations.py`).
 - Secrets (`ANGEL_*`, `SMTP_USER`, `SMTP_PASSWORD`) come from the environment or the git-ignored `marketdata/credentials.env`. Never read, print or commit that file; never log or store a secret.
@@ -62,7 +62,7 @@ Full setup: `doc/LOCAL_SETUP.md`.
 
 ## Risk manager (sibling `risk/`, reviews every order of every strategy against the accepted `account.json`)
 - Docs: `doc/risk/guide.md`, `doc/risk/architecture.md`, `doc/risk/adr/`. Its own environment (`uv sync --project risk`, ADR 0009); the app's still imports it.
-- Commands: `uv run --project risk python -m risk accept | status [--json] | verify | check | show-limits [--portfolio NAME]`. Tests: `uv run --project risk pytest -c risk/pyproject.toml tests/risk`.
+- Commands: `uv run --project risk python -m risk accept | status [--json] | verify | check | show-limits [--portfolio NAME] | health [--json] [--ci] [--dry-run]`. Tests: `uv run --project risk pytest -c risk/pyproject.toml tests/risk`.
 - `RISK_HOME` (no default; outside OneDrive and outside the repo) holds `account.json`, `values/<settings>.json` and `risk.sqlite`. Never write `account.json` or a values file from code, and never accept for Deba: `accept` asks him to type yes. `accept` also records the code fingerprint of every strategy the account names. A changed file or strategy folder is used only after `accept`; until then `python -m app run` stops (exit 1; the live digest says `ACCOUNT_NOT_ACCEPTED`).
 - No strategy rule in `risk/` (ADR 0001); no account limit in a strategy or its values file (`tests/test_one_place.py`). `risk/core/` imports only the standard library; `risk/` imports nothing from `app/`, `backtest/` or `hpo/`, and `portfolio.api` / `marketdata.api` only in `risk/adapters/`; no strategy imports `risk` (`tests/risk/test_boundary.py`).
 - The record is append-only: never edit `risk.sqlite` by hand (`verify` catches it and every write and live run is refused until it verifies).

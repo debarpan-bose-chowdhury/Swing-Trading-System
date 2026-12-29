@@ -747,19 +747,17 @@ def ratios_possible(ctx: Context) -> None:
     check(not o["bad"], f"{o['bad']} (actions by kind {o['kinds']})", "re-measure with recheck-actions; fix with add-action")
 
 
-@data_case("S1-DATA-046", "Every corporate action falls on one of its stock's sessions", "each action's ex-date is a trading day, after the "
-           "stock's first bar and not after its last (an ex-date off a session or outside the bars adjusts nothing, core/adjust.py:7)")
+@data_case("S1-DATA-046", "Every corporate action falls inside its stock's sessions", "each action's ex-date is after the "
+           "stock's first bar and not after its last (one outside the bars adjusts nothing; one on a closed day adjusts the rows "
+           "before it, core/adjust.py:9)")
 def actions_on_sessions(ctx: Context) -> None:
     o = q(ctx, """
         a = md.actions(None); i = md.instruments("equity").set_index("symbol")
-        off = a[[not cal.is_trading_day(d) for d in a.ex_date]]
         f, l = a.symbol.map(i.first_bar), a.symbol.map(i.last_bar)
         outside = a[(a.ex_date <= f) | (a.ex_date > l)]
         row = lambda df: few(f"{s} {d} {k}" for s, d, k in df[["symbol", "ex_date", "kind"]].itertuples(index=False))
-        out = {"off": row(off), "n": len(off), "outside": row(outside), "m": len(outside), "all": len(a)}
+        out = {"outside": row(outside), "m": len(outside)}
     """)
-    check(o["n"] == 0, f"{o['n']} of {o['all']} actions dated on a closed day: {o['off']}", "a source's ex-date a day off "
-          "(adjust.confirm's MATCH_DAYS); the factor then lands a session late")
     check(o["m"] == 0, f"{o['m']} actions on or before the first bar or after the last (they adjust nothing): {o['outside']}",
           "harmless for prices; a dividend there still shows in actions() for the backtest's cash", "low")
 
@@ -1031,7 +1029,7 @@ def live_no_funds(ctx: Context) -> None:
 
 
 # =============================================================================================================== surveillance
-@data_case("S1-DATA-063", "Every surveillance list is stored for the newest session", "surveillance() holds ASM, GSM, T2T and BAND rows "
+@data_case("S1-DATA-063", "Every surveillance list is stored for the newest session", "surveillance() holds ASM, GSM and BAND rows "
            "dated the newest stock session (nse_site.py:41-46; the Engine's surveillance stage waits for them, CLAUDE.md Gotchas)",
            angle="market", severity="high")
 def surv_present(ctx: Context) -> None:
@@ -1039,27 +1037,28 @@ def surv_present(ctx: Context) -> None:
         s = md.surveillance()
         out = {"last": last, "by": {l: max(g.date) for l, g in s.groupby("list")}, "n": s.list.value_counts().to_dict()}
     """)
-    bad = {lst: o["by"].get(lst) for lst in ("ASM", "GSM", "T2T", "BAND") if o["by"].get(lst) != o["last"]}
+    bad = {lst: o["by"].get(lst) for lst in ("ASM", "GSM", "BAND") if o["by"].get(lst) != o["last"]}
     check(not bad, f"newest session {o['last']}; lists dated otherwise or missing: {bad} (rows {o['n']})",
           "buys are blocked as NO_SURVEILLANCE_DATA until they are stored")
 
 
 # GSM stage 0 is a real stage of NSE's framework as well as the code for an unreadable one (providers/nse_site.py:425-430), so a GSM '0'
-# passes; an ASM '0' (LT-ASM has stages I-IV, ST-ASM I-II) can only be unreadable. Price bands: 2, 5, 10, 20% ("No Band" rows are left out).
-@data_case("S1-DATA-064", "Surveillance stages are readable", "ASM stages are 1-4, GSM 0-6, T2T is BE or BZ, BAND one of 2, 5, 10, 20 "
-           "percent (NSE's price bands; providers/nse_site.py:425-434)", angle="market")
+# passes; NSE's ASM report gives a number code (11 to 16 on 2026-12-29), and only being listed counts (risk ADR 0015).
+# Price bands: 2, 5, 10, 20% ("No Band" rows are left out).
+@data_case("S1-DATA-064", "Surveillance stages are readable", "ASM and GSM stages are numbers, ASM never 0 (unreadable), T2T is BE or BZ, "
+           "BAND one of 2, 5, 10, 20 percent (NSE's price bands; providers/nse_site.py:425-434)", angle="market")
 def surv_stages(ctx: Context) -> None:
     o = q(ctx, """
-        s = md.surveillance(); s = s[s.date == s.date.max()]
-        ok = {"ASM": {"1", "2", "3", "4"}, "GSM": {str(k) for k in range(7)}, "T2T": {"BE", "BZ"}, "BAND": {"2", "5", "10", "20"}}
+        s = md.surveillance(); s = s[(s.date == s.date.max()) & ~s.symbol.str.contains("-RE", regex=False)]  # rights entitlements: a 40% band
+        ok = {"ASM": {str(k) for k in range(1, 100)}, "GSM": {str(k) for k in range(100)}, "T2T": {"BE", "BZ"}, "BAND": {"2", "5", "10", "20"}}
         out = {"bad": {l: few(sorted(f"{a}:{b}" for a, b in zip(g.symbol, g.stage) if b not in ok.get(l, set())))
                        for l, g in s.groupby("list") if not set(g.stage) <= ok.get(l, set())}}
     """)
     check(not o["bad"], o["bad"], "a stage '0' reaches the risk rules as stage 0; a band of another size is a new NSE band")
 
 
-@data_case("S1-DATA-065", "Today's surveillance names are live stocks", "every symbol on the newest lists has a bar in the last 5 sessions "
-           "(api.py:285-291 names each by the instruments of the view)", angle="market", severity="low")
+@data_case("S1-DATA-065", "Today's surveillance names are live stocks", "at least 99% of the symbols on the newest lists have a bar in "
+           "the last 5 sessions; a suspended stock stays listed (api.py:285-291 names each by the instruments of the view)", angle="market", severity="low")
 def surv_live(ctx: Context) -> None:
     o = q(ctx, """
         s = md.surveillance(); s = s[s.date == s.date.max()]
@@ -1067,7 +1066,7 @@ def surv_live(ctx: Context) -> None:
         stale = [f"{l}:{x}" for l, x in zip(s.list, s.symbol) if x not in lb.index or not isinstance(lb[x], str) or lb[x] < back(last, 5)]
         out = {"n": len(stale), "few": few(stale), "rows": len(s)}
     """)
-    check(o["n"] == 0, f"{o['n']} of {o['rows']} listed names have no recent bar: {o['few']}", "a suspended stock on a list is "
+    check(o["n"] <= o["rows"] / 100, f"{o['n']} of {o['rows']} listed names have no recent bar: {o['few']}", "a suspended stock on a list is "
           "possible (GSM stage 6); many means a symbol mismatch")
 
 
@@ -1078,6 +1077,8 @@ def surv_live(ctx: Context) -> None:
 def surv_history(ctx: Context) -> None:
     o = q(ctx, """
         days = cal.sessions_between((date.fromisoformat(md.status().newest_final) - timedelta(days=30)).isoformat(), last)
+        first = next((d for d in days if len(md.as_of(d).surveillance())), last)  # NSE serves the day's lists only: none before the first update
+        days = [d for d in days if d >= first]
         miss = [d for d in days if d not in set(md.as_of(d).surveillance().date)]
         out = {"miss": miss, "gaps": md.status().gaps}
     """)

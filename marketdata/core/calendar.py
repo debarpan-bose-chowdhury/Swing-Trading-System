@@ -11,7 +11,12 @@ STATUSES = ("trading", "holiday", "special")
 # The weekends are every one from 2007-09-22 to 2026-12-24 with a price file in NSE's archive (all asked on 2026-12-25).
 # shortcut: a hand-kept list, add a session NSE announces by circular; upgrade when NSE serves them as data.
 SPECIAL_SESSIONS = ("2009-10-17", "2010-02-06", "2012-01-07", "2012-03-03", "2012-04-28", "2012-09-08", "2013-05-11", "2014-03-22", "2015-02-28",
-                    "2020-02-01", "2024-01-20", "2024-03-02", "2024-05-18", "2025-02-01", "2025-10-21", "2026-02-01")  # fmt: skip
+                    "2020-02-01", "2024-01-20", "2024-03-02", "2024-05-18", "2025-02-01", "2025-10-21", "2026-02-01",
+                    # Muhurat on a weekday that is a normal trading day otherwise unlisted: sessions already, with an evening of their own
+                    "2012-11-13", "2014-10-23", "2015-11-11", "2017-10-19", "2018-11-07", "2021-11-04", "2022-10-24", "2024-11-01")  # fmt: skip
+
+# Real sessions NSE halted for the day: their file is whole, though it holds fewer stocks than quality.minStocksPerDay
+HALTED_SESSIONS = ("2009-05-18",)  # the 2009 election result: two upper circuits, 578 stocks traded, NIFTY 50 up 17.7%
 
 
 class Calendar:

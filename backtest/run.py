@@ -68,7 +68,7 @@ from backtest.engine.report import PRICE_BENCH_LABEL, TODAY_LABEL
 from backtest.engine.sdk_strategy import PitMarket, SdkStrategy
 from backtest.errors import Refused
 from evaluator import api as evaluator
-from marketdata.core.calendar import Calendar
+from marketdata.api import Calendar
 from portfolio.sim import SimLedger
 from strategy_sdk import api as sdk
 from strategy_sdk.api import StrategyCheckFailed

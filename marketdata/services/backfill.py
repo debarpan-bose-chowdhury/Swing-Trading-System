@@ -28,7 +28,7 @@ from datetime import date, datetime
 import pandas as pd
 
 from marketdata.config import CalendarRef, SourceSet, load_env
-from marketdata.core.calendar import IST, Calendar
+from marketdata.core.calendar import HALTED_SESSIONS, IST, Calendar
 from marketdata.core.models import day_before, next_day
 from marketdata.core.ports import CorporateActions, DailyBars
 from marketdata.core.universe import FUND_ISIN
@@ -42,6 +42,17 @@ from marketdata.services.update import _aware, open_store, sources_for
 from marketdata.storage.duckdb_store import Store
 
 log = logging.getLogger("marketdata.backfill")
+
+
+def check_range(start: str, end: str | None, now: datetime) -> None:
+    """ValueError for a range no backfill can fill: not ISO dates, ending before it starts, or starting after today."""
+    date.fromisoformat(start)
+    if end is not None and date.fromisoformat(end).isoformat() < start:
+        raise ValueError(f"start {start} is after end {end}")
+    _aware(now)
+    today = now.astimezone(IST).date().isoformat()
+    if start > today:
+        raise ValueError(f"start {start} is after today {today}")
 
 
 def run_backfill(
@@ -58,14 +69,8 @@ def run_backfill(
 ) -> RunResult:
     """Fill start .. end (default: the newest final session as of now; never later). Same sources, store, lock and exit codes as
     run_update; now (aware) is for tests. Bad arguments raise ValueError before anything is opened or written."""
-    date.fromisoformat(start)
-    if end is not None and date.fromisoformat(end).isoformat() < start:
-        raise ValueError(f"start {start} is after end {end}")
     now = datetime.now(IST) if now is None else now
-    _aware(now)
-    today = now.astimezone(IST).date().isoformat()
-    if start > today:
-        raise ValueError(f"start {start} is after today {today}")
+    check_range(start, end, now)
     env = load_env() if env is None else env
     owned = store is None
     try:
@@ -163,14 +168,15 @@ def _per_stock(run: Run) -> list[str]:
 
 def bars_by_day(run: Run, start: str) -> None:
     """Every session from start (or the whole-market sources' history start) through the newest final session that has no stock
-    bars and no day_missing issue (a holiday the calendar lacks isn't asked again), oldest first, by the day pass over the whole-market sources."""
+    bars and no day_missing issue (a holiday the calendar lacks isn't asked again; a halted session is), oldest first, by the day pass
+    over the whole-market sources."""
     names = _whole(run, "dailyBars", DailyBars)
     if not names:
         return
     first = max(start, min(run.sources.registry[n].limits.history_start for n in names))
     if first > run.newest:
         return
-    have = run.store.bar_dates(first, run.newest) | set(run.store.issues(first, kinds=["day_missing"]).date)
+    have = run.store.bar_dates(first, run.newest) | (set(run.store.issues(first, kinds=["day_missing"]).date) - set(HALTED_SESSIONS))
     have -= refused_days(run, first) | fundless_days(run, first)
     days = [d for d in run.calendar.sessions_between(day_before(first), run.newest) if d not in have]
     day_pass(run, days, run.router_for({"dailyBars": names}))

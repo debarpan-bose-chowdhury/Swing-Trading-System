@@ -13,7 +13,7 @@ from typing import Literal, get_args
 import numpy as np
 import pandas as pd
 
-from marketdata.core.calendar import Calendar
+from marketdata.core.calendar import HALTED_SESSIONS, Calendar
 from marketdata.core.models import BAR_COLS, Action
 
 Severity = Literal["reject", "warn"]
@@ -162,7 +162,8 @@ def _jumps(kept: pd.DataFrame, previous: pd.DataFrame | None, actions: Sequence[
 
 
 def check_day(rows: pd.DataFrame, rules: dict) -> list[Rejection]:
-    """Whole-market file checks: fewer than minStocksPerDay distinct symbols rejects the whole day (the caller asks the next source).
+    """Whole-market file checks: fewer than minStocksPerDay distinct symbols rejects the whole day (the caller asks the next source),
+    but not a session known to have been halted (HALTED_SESSIONS).
 
     rows are the kept rows (check_bars' first result), not the raw file, so a file with enough stocks but many bad rows can fall short."""
     least = _rule(rules, "minStocksPerDay")
@@ -173,6 +174,8 @@ def check_day(rows: pd.DataFrame, rules: dict) -> list[Rejection]:
         return []
     dates = pd.to_datetime(rows["date"], format="%Y-%m-%d", errors="coerce").dropna() if "date" in rows else pd.Series(dtype="datetime64[ns]")
     day = dates.mode().iloc[0].strftime("%Y-%m-%d") if not dates.empty else ""
+    if day in HALTED_SESSIONS:
+        return []
     return [Rejection(DAY_SYMBOL, day, "SHORT_DAY", f"{count} stocks, fewer than {least:g}", "reject")]
 
 

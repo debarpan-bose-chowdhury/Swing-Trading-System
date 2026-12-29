@@ -41,7 +41,7 @@ from backtest.engine import risk_facts
 from backtest.engine.broker import Broker, Pending
 from backtest.engine.feed import AsOf, Feed
 from backtest.engine.orders import Order
-from marketdata.core.calendar import Calendar
+from marketdata.api import Calendar
 from portfolio.core.view import OpenOrder, PortfolioView
 from portfolio.sim import FILL_COLS, SimLedger
 from risk.core import manager

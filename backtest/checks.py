@@ -23,7 +23,7 @@ from backtest import data as bt_data
 from backtest import errors as cli
 from backtest.data import MissingInput
 from backtest.files import write_csv, write_text_atomic
-from marketdata.core.calendar import Calendar
+from marketdata.api import Calendar
 
 log = logging.getLogger(__name__)
 

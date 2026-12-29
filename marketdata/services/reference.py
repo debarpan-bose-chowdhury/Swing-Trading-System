@@ -13,7 +13,8 @@ from marketdata.storage.duckdb_store import Writer
 
 def calendar_step(run: Run, years: list[int] | None = None, *, strict: bool = True) -> None:
     """Holidays and special sessions of the years asked (default: this IST year, and last year too while the store has none of
-    it, at most once a day: run mark calendar = the IST date of the last fetch); then the run's calendar is the stored one. A year
+    it, at most once a day: run mark calendar = the IST date of the last fetch); in December next year's too, a note while NSE has not
+    listed them, so January's first run has its holidays. Then the run's calendar is the stored one. A year
     no source gives fails the step when strict, else it is a note (backfill: the holiday master may not reach back to 2007)."""
     if run.order.get("holidays") and (years is not None or run.store.mark("calendar") != run.today()):
         this = int(run.today()[:4])
@@ -26,6 +27,14 @@ def calendar_step(run: Run, years: list[int] | None = None, *, strict: bool = Tr
                 missing.append(str(year))
             else:
                 days.update(got.data)
+        if years is None and run.today()[5:7] == "12":
+            try:
+                ahead = run.router.fetch("holidays", this + 1).data or {}
+            except NotPublished:
+                ahead = {}
+            days.update(ahead)
+            if not ahead and not any(d.startswith(f"{this + 1}-") for d in stored):
+                run.notes.append(f"holidays: no source lists {this + 1} yet; asked again tomorrow")
         if days:
             with run.write(None) as w:
                 w.set_calendar(days)
@@ -42,7 +51,7 @@ def calendar_step(run: Run, years: list[int] | None = None, *, strict: bool = Tr
 def special_sessions_step(run: Run, start: str, end: str) -> None:
     """Add SPECIAL_SESSIONS from start to end to the calendar. Only a backfill does this, as it then fetches their prices: added by the
     update, a past session with no bars would be a hole in the history and stop every reader until a backfill ran."""
-    days = {d: "special" for d in SPECIAL_SESSIONS if start <= d <= end and not run.calendar.is_trading_day(d)}
+    days = {d: "special" for d in SPECIAL_SESSIONS if start <= d <= end and not run.calendar.is_special_day(d)}
     if days:
         with run.write(None) as w:
             w.set_calendar(days)

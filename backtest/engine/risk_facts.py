@@ -26,7 +26,7 @@ from types import MappingProxyType
 import numpy as np
 
 from backtest.engine.feed import Feed
-from marketdata.core.calendar import Calendar
+from marketdata.api import Calendar
 from portfolio.core import charges as charge_model
 from portfolio.core.valuation import nav_row
 from portfolio.sim import SimLedger

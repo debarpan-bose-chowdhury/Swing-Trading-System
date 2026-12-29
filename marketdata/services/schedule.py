@@ -4,8 +4,8 @@ One task, "MarketData Update", three triggers: daily at 20:30 IST (the start bou
 it at 20:30 IST) and again every 30 minutes until 23:30, at computer start-up and at log-on. The evening's repetition is the retry of
 the first layer of "at least once" (architecture.md §8): a late NSE file, a list NSE serves for the day only (surveillance, market
 caps: a run the next day can't fetch it) and a failed run each get six more tries that evening, whatever RestartOnFailure makes of the
-exit code. A run on a current store
-calls no source beyond the once-a-day holiday fetch, and IgnoreNew drops a repetition while a run is still going.
+exit code. After a run that ended ok a repetition does nothing (services.update.up_to_date), and IgnoreNew drops a repetition while
+a run is still going.
 
 Settings: StartWhenAvailable (a start missed while the PC was off or asleep runs as soon as it can), WakeToRun, LogonType S4U (runs
 whether or not the user is logged on, no password stored; registering it may need an elevated prompt), MultipleInstancesPolicy

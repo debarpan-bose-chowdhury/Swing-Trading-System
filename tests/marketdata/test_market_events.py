@@ -192,7 +192,7 @@ def test_yahoos_split_factors_near_one_are_no_split():
 def test_the_special_sessions_are_trading_days_once_in_the_calendar():
     """D23: Budget and Muhurat sessions on weekends (NSE lists only the current year's) were no trading days, so their bars were
     never asked for."""
-    assert len(SPECIAL_SESSIONS) == len(set(SPECIAL_SESSIONS)) == 16
+    assert len(SPECIAL_SESSIONS) == len(set(SPECIAL_SESSIONS)) == 24
     cal = Calendar(dict.fromkeys(SPECIAL_SESSIONS, "special"))
     assert all(cal.is_trading_day(pd.Timestamp(d).date()) for d in SPECIAL_SESSIONS)
 

@@ -147,7 +147,8 @@ This creates the Windows Task Scheduler task "MarketData Update". It runs `updat
 - whether or not you are logged on, never two at once, and again every 30 minutes up to 6 times after a failure.
 
 Each run fills every session since the newest one stored, so a missed day or a week offline is caught up by the next run.
-Running it more often costs nothing: a run on a current store fetches almost nothing.
+Once a run has ended without an error, the later repeats of that evening do nothing; after a failed or incomplete run they
+try again. `update` without `--scheduled` always runs.
 
 - `--at HH:MM` sets another daily time (IST).
 - `md schedule --show` prints the task as Windows has it; `md schedule --remove` deletes it.

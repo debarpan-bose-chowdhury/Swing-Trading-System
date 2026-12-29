@@ -4,6 +4,7 @@ health levels (today's session waiting for the evening update is ok); the dry ru
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import duckdb
 import pytest
 
 from health.core.model import Status as Level
@@ -71,6 +72,7 @@ def test_no_store_busy_or_a_refused_home(monkeypatch, cfg):
     assert fresh(monkeypatch, cfg, "2026-01-07 10:00", report.Health(Path("/md"), cfg, None, "gone"))["status"] == "failed"
     assert fresh(monkeypatch, cfg, "2026-01-07 10:00", Busy("held"))["status"] == "unknown"
     assert fresh(monkeypatch, cfg, "2026-01-07 10:00", ValueError("inside the repo"))["detail"] == "inside the repo"
+    assert fresh(monkeypatch, cfg, "2026-01-07 10:00", duckdb.IOException("the end of the file"))["status"] == "failed"  # S1-MD-069
 
 
 def test_unset_credentials_are_degraded_and_a_bad_config_fails(capsys, tmp_path):

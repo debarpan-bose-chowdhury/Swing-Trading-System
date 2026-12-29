@@ -274,7 +274,8 @@ Exit codes follow the repo's one table in [CLAUDE.md, "Exit codes"](../../CLAUDE
    30 minutes for 3 hours, at start-up (5 minutes delay) and at log-on (2 minutes delay). It runs a missed start as soon as it
    can, wakes the PC, runs whether or not the user is logged on, starts no second copy while one runs, and restarts a failed
    run every 30 minutes up to 6 times. `update --scheduled` reports busy and behind to Task Scheduler as 0, because a restart
-   can't fix either; the next trigger catches up.
+   can't fix either; the next trigger catches up. Once a run has ended ok for the newest final session, later triggers do
+   nothing (run mark `updateOk`).
 2. **Catch-up inside the run.** Every run fills all sessions since the newest one stored. After a week offline, the first run
    back fetches the whole week, with its listings and renames on their own days.
 3. **A freshness guard in the consumers.** `md.status()` says which final sessions are missing and whether a run is still

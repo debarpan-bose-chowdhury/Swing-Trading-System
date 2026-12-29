@@ -106,7 +106,7 @@ def _sample_run():  # noqa: ANN202 - backtest.engine.loop.Result
     from backtest.engine.sdk_strategy import SdkStrategy
     from backtest.files import write_text_atomic
     from backtest.pit import PitData
-    from marketdata.core.calendar import Calendar
+    from marketdata.api import Calendar
     from portfolio.sim import SimLedger
     from strategy_sdk import api as sdk
 

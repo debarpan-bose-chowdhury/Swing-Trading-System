@@ -208,6 +208,7 @@ def test_one_summary_per_run_and_a_busy_run_is_logged(tmp_path, capsys, monkeypa
     assert run(["update", "--scheduled"], env_for(home, tmp_path), capsys)[0] == 0
     assert log_text(home).count("Market data update OK") == 1
     monkeypatch.setattr(cli, "run_update", lambda cfg, now, *, env: busy("held by PID 7"))
+    monkeypatch.setattr(update, "up_to_date", lambda cfg, env, now: None)  # else the repeat after a clean run does nothing
     assert run(["update", "--scheduled"], env_for(home, tmp_path), capsys)[0] == 0
     text = log_text(home)
     assert text.count("another writer holds the store (held by PID 7)") == 1 and "exit 2 (busy), reported to Task Scheduler as 0" in text

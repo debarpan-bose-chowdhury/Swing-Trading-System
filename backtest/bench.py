@@ -36,7 +36,7 @@ from backtest.dividends import Dividends
 from backtest.engine import clock, loop, risk_facts
 from backtest.engine.broker import Broker
 from backtest.engine.feed import Feed
-from marketdata.core.calendar import Calendar
+from marketdata.api import Calendar
 from portfolio.sim import SimLedger
 
 FIRST = "2007-09-17"

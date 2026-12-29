@@ -15,12 +15,16 @@ Exit codes: 0 ok, 1 failed or partial (a step failed; earlier steps stay committ
 stock bars or benchmark bar aren't out yet, a data set needs a backfill first, or no backfill has yet covered config historyStart:
 run mark backfillFrom; the update still stores what it can).
 
+A scheduled run does nothing once a run has ended ok for the newest final session (up_to_date; run mark updateOk), so the evening's
+repeats, a start-up and a log-on work only after a run that failed, was behind, or was not made yet.
+
 A credentialed source (SmartAPI) whose login is refused is recorded in the store and skipped by later runs until clear_refusal, so a
 wrong MPIN costs one refused login, not one per scheduled retry.
 """
 
 import logging
 from collections.abc import Callable, Mapping
+from contextlib import closing
 from datetime import datetime
 
 from marketdata.config import CalendarRef, SourceSet, build_sources, home, load_env
@@ -32,6 +36,7 @@ from marketdata.services.run import CallLog, Run, RunResult, busy, next_run_id
 from marketdata.storage.duckdb_store import Store
 
 log = logging.getLogger("marketdata.update")
+UPDATE_OK = "updateOk"  # run mark: the newest final session an update ended ok for, "" after one that did not
 
 
 def _aware(now: datetime) -> None:
@@ -52,6 +57,19 @@ def sources_for(cfg: dict, env: Mapping[str, str], sources: SourceSet | Mapping[
     if sources is not None:
         return SourceSet(dict(sources)), False
     return build_sources(cfg, env, calendar=calendar, now=lambda: now, on_call=calls), True
+
+
+def up_to_date(cfg: dict, env: Mapping[str, str], now: datetime) -> str | None:
+    """The newest final session as of now when an update has already ended ok for it, else None: a run is needed. Read-only. Anything
+    that stops the read (no store yet, another writer, a schema to migrate) is None too: the run itself deals with it."""
+    _aware(now)
+    try:
+        with closing(Store.open(home(cfg, env), read_only=True)) as store:
+            newest = Calendar(store.calendar()).last_final_session(now, cfg["session"]["finalAfterIST"]).isoformat()
+            return newest if store.mark(UPDATE_OK) == newest else None
+    except Exception as exc:
+        log.info("no look at the last run (%s); running", type(exc).__name__)
+        return None
 
 
 def run_update(
@@ -108,6 +126,8 @@ def _update(cfg: dict, now: datetime, sources: SourceSet | Mapping[str, object] 
             run.step("totalReturn", lambda: reference.tri_step(run))
             run.step("contractMaster", lambda: contracts.contracts_step(run, prev))  # last: a long catch-up delays no other data set
             history_check(run)
+            with run.write(None, data=False) as w:
+                w.set_mark(UPDATE_OK, "" if run.failed or run.behind else run.newest)
             return run.finish("update")
     finally:
         if close:

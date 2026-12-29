@@ -222,3 +222,27 @@ def _refused_fill(tmp_path, cfg):
     refused = sorted(set(store.issues(kinds=["bars_refused"]).query("symbol == @symbol").date))
     assert refused and refused[0] == changed and symbol in set(store.instruments("equity").symbol)
     return store, src, symbol, real, refused
+
+
+def test_a_halted_session_logged_missing_is_asked_again_and_its_short_file_stored(tmp_path, cfg, monkeypatch):
+    """2009-05-18: NSE halted the market minutes after it opened, so its file holds 578 stocks, under minStocksPerDay. It was refused as
+    SHORT_DAY and logged day_missing; named in HALTED_SESSIONS it is asked again and stored, and no other short day is."""
+    from marketdata.core import validate
+    from marketdata.services import backfill
+
+    halted, short = "2026-11-10", "2026-11-12"
+    store, src = setup(tmp_path, [halted, short])
+    run_backfill(cfg, "2026-11-02", None, src, store, now=ist(LAST), env={})
+    assert logged(store) == [halted, short]
+    whole = src["nse_files"].market
+    fresh = type(whole)(ist(LAST))
+    for s in src.values():
+        if hasattr(s, "market"):
+            s.market = fresh
+    full = src["nse_files"].bars
+    src["nse_files"].bars = lambda day, symbols: full(day, symbols).head(6) if day in (halted, short) else full(day, symbols)
+    for module in (validate, backfill):
+        monkeypatch.setattr(module, "HALTED_SESSIONS", (halted,))
+    cfg["sources"]["dailyBars"]["order"] = ["nse_files"]
+    run_backfill(cfg, "2026-11-02", None, src, store, now=ist(LAST), env={})
+    assert len(store.bars(None, halted, halted)) == 6 and store.bars(None, short, short).empty
