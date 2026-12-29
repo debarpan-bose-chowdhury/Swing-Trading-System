@@ -240,6 +240,12 @@ def test_split_on_a_dividends_ex_date_does_not_scale_it_and_consolidations_do():
     assert sorted((a.ex_date, a.ratio) for a in acts if a.kind == "split") == [("2021-06-01", 2.0), ("2022-01-03", 0.5)]
 
 
+def test_actions_name_the_stocks_that_got_no_answer():
+    dl = logs_failure("INFY.NS", reason=UNSERVED, rows=lambda tickers: grouped({"SBIN.NS": frame(DAYS), "INFY.NS": frame(DAYS, close=np.nan)}))
+    src = Yahoo(download=dl)
+    assert src.actions("2024-01-01", "2024-01-03", ["SBIN", "INFY", "OLD"]) == [] and src.unanswered == ["INFY", "OLD"]
+
+
 def test_actions_need_symbols():
     with pytest.raises(SourceError):
         Yahoo(download=Download(every)).actions("2024-01-01", "2024-01-03", None)

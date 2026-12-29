@@ -104,6 +104,9 @@ md backfill
   was left out that way is asked again, once, by the next backfill.
 - A session stored without its ETFs (the newest session of every run before the fix of 26 Dec 2026, as NSE's listing file names
   none) is asked again by the next backfill. So are index days a source lacked: each is asked of the next source in the order.
+- Yahoo answers "possibly delisted" for every stock that has left the market, and now and then for one that still trades. Such a
+  stock is asked once more in the same run; if it still gets no answer, a note and a `source_empty` issue name it, and the next
+  backfill asks for it again.
 
 Then the TRI. The backfill fetches its history from niftyindices.com, and each update then adds the new sessions. The site
 has two addresses for it: the one that answers is asked first from then on, and the log has a warning for each that failed,

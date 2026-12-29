@@ -2,6 +2,8 @@
 the mark claims; a backfill that ends in the past stores no today-only instrument list, and a day's rows of a symbol the store
 doesn't hold are left out rather than failing the day; the backfill's per-stock actions pass asks only the span it hasn't checked."""
 
+from unittest.mock import patch
+
 import pandas as pd
 import pytest
 
@@ -10,7 +12,7 @@ from marketdata.services.backfill import run_backfill
 from marketdata.services.run import next_run_id
 from marketdata.services.update import run_update
 from marketdata.storage.duckdb_store import Store
-from tests.marketdata.fakes import FIRST, INDICES, LAST, NEW, OLD, RENAMED, FakeYahoo, Market, isin, ist, seed, sources
+from tests.marketdata.fakes import DIVIDEND, FIRST, INDICES, LAST, NEW, OLD, RENAMED, FakeYahoo, Market, isin, ist, seed, sources
 
 
 @pytest.fixture
@@ -109,3 +111,40 @@ def test_per_stock_actions_pass_asks_only_the_span_not_checked(tmp_path, cfg):
     run_backfill(cfg, "2026-12-01", None, src, store, now=ist("2026-12-11"), env={})
     assert [a[:2] for a in src["yahoo"].asked("actions")] == [("2026-12-01", "2026-12-06")]  # up to the day before the span checked
     assert store.mark("backfillPerStock") == "2026-12-01 2026-12-10"
+
+
+def test_a_trading_stock_yahoo_gave_no_answer_for_is_asked_again(tmp_path, cfg):
+    """Yahoo says "possibly delisted" for a stock that trades when it fails for a moment: once more in the run, then every backfill
+    until it answers; a stock that left the market is not asked again."""
+    store, market, src = setup(tmp_path, ist("2026-12-10"), stocks=12)
+    src["nse_site"].actions = lambda *a: []  # the dividend is Yahoo's alone
+    yahoo = src["yahoo"] = FakeYahoo(market)
+    sym, ex, _ = DIVIDEND
+    start = (pd.Timestamp(ex) - pd.Timedelta(days=5)).date().isoformat()
+
+    def ask():
+        run_backfill(cfg, start, None, src, store, now=ist("2026-12-10"), env={})
+
+    def paid():
+        return sum(a.kind == "dividend" for a in store.actions(None, start, "2026-12-10"))
+
+    yahoo.silent = [{sym}, {sym}]
+    ask()
+    assert [len(a[2]) for a in yahoo.asked("actions")] == [12, 1] and paid() == 0
+    assert store.mark("backfillPerStockMissed") == sym
+    assert sym in " ".join(store.issues(kinds=["source_empty"]).detail)
+    yahoo.calls.clear()
+    ask()
+    assert [a[2] for a in yahoo.asked("actions")] == [(sym,)] and paid() == 1 and store.mark("backfillPerStockMissed") == ""
+    yahoo.calls.clear()
+    ask()
+    assert not yahoo.asked("actions")
+
+
+def test_a_stock_that_stopped_trading_is_not_asked_again(tmp_path, cfg):
+    store, market, src = setup(tmp_path, ist("2026-12-10"), stocks=12)
+    yahoo = src["yahoo"] = FakeYahoo(market)
+    with patch("marketdata.services.backfill.alive_symbols", return_value=set()):
+        yahoo.silent = [{DIVIDEND[0]}]
+        run_backfill(cfg, "2026-12-07", None, src, store, now=ist("2026-12-10"), env={})
+    assert len(yahoo.asked("actions")) == 1 and store.mark("backfillPerStockMissed") == ""

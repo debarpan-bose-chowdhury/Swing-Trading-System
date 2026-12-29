@@ -35,7 +35,7 @@ from marketdata.core.universe import FUND_ISIN
 from marketdata.errors import Busy, NotPublished
 from marketdata.services import mailer, reference, steps, symbols
 from marketdata.services.actions import LIQUID_INR, fetch_actions, log_vetted, store_actions, vet
-from marketdata.services.daypass import day_pass
+from marketdata.services.daypass import alive_symbols, day_pass
 from marketdata.services.history import FIRST_DAY, shift
 from marketdata.services.run import CallLog, Progress, Run, RunResult, StepFailed, busy
 from marketdata.services.update import _aware, open_store, sources_for
@@ -286,13 +286,20 @@ def index_pass(run: Run, names: list[str], start: str) -> None:
         run.notes.append("indexBars: " + "; ".join(failed))
 
 
+def _unanswered(run: Run, per: list[str], alive: set[str]) -> list[str]:
+    """The stocks still trading that a per-stock source's last actions call gave no answer for (Yahoo.unanswered); no answer for a
+    stock that stopped trading is taken as it is: Yahoo drops those."""
+    return sorted({s for name in per for s in getattr(run.sources.registry[name], "unanswered", ())} & alive)
+
+
 def actions_pass(run: Run, start: str) -> None:
     """Corporate actions from start through the newest stored stock bars: the whole-market and site sources a year at a time over the
     span not checked yet (run mark backfillActions: "from through", the one span checked; an earlier start extends it back, newest
     year first, so it stays one span), then the per-stock sources over the span they haven't checked (run mark backfillPerStock:
     "from through"; an earlier start asks only the span before it, a later newest session nothing, as the update's actions go on from
-    there), adding only actions not stored. Each action's first_seen is its ex-date. Sets the update's mark corporateActions, so the
-    update goes on from here."""
+    there), adding only actions not stored. A stock that still trades and got no answer is asked once more, then logged and kept in the
+    run mark backfillPerStockMissed, which the next backfill asks again over the span checked. Each action's first_seen is its
+    ex-date. Sets the update's mark corporateActions, so the update goes on from here."""
     through = run.store.last_session("bars")
     order = run.order.get("corporateActions", [])
     if not order or through is None or through < start:
@@ -331,19 +338,36 @@ def actions_pass(run: Run, start: str) -> None:
     span = (run.store.mark("backfillPerStock") or "").split()
     checked = (span[0], span[1]) if len(span) == 2 else None
     upto = min(day_before(checked[0]), through) if checked else through  # never keyed on the newest session, which moves daily
+    owed = sorted(set((run.store.mark("backfillPerStockMissed") or "").split()) & set(symbols))
+    asks = [(*checked, owed)] if per and checked and owed else []
     if per and start <= upto:
-        log.info("corporateActions: %s for %d stocks, %s .. %s", ", ".join(per), len(symbols), start, upto)
-        batches, rejections = fetch_actions(run, start, upto, symbols, names=per)
+        asks.append((start, upto, symbols))
+    alive = alive_symbols(run, run.store.instruments("equity"), through, through) if asks else set()
+    missed: set[str] = set()
+    for first, last, asked in asks:
+        log.info("corporateActions: %s for %d stocks, %s .. %s", ", ".join(per), len(asked), first, last)
+        batches, rejections = fetch_actions(run, first, last, asked, names=per)
+        silent = _unanswered(run, per, alive)
+        if batches and silent:
+            again, also = fetch_actions(run, first, last, silent, names=per)
+            batches, rejections, silent = batches + again, rejections + also, _unanswered(run, per, alive)
+        missed |= set(silent)
         stored = 0
         with run.write(None, data=bool(batches)) as w:
             run.log_rejections(w, rejections)
             if batches:
                 stored = store_actions(run, w, batches, None, replace=False)
-                w.set_mark("backfillPerStock", f"{start} {checked[1] if checked else through}")
+                if asked is symbols:
+                    w.set_mark("backfillPerStock", f"{start} {checked[1] if checked else through}")
+                w.set_mark("backfillPerStockMissed", " ".join(sorted(missed)))
+                if silent:
+                    text = f"{len(silent)} stock(s) that still trade got no answer from {', '.join(per)}: {', '.join(silent[:10])}"
+                    run.issue(w, "source_empty", text, source=per[0])
+                    run.notes.append(f"corporateActions: {text}; the next backfill asks again")
         if batches:
-            run.caught.setdefault("corporateActions", []).append(f"{', '.join(per)} {start} .. {upto}: {stored} action(s)")
+            run.caught.setdefault("corporateActions", []).append(f"{', '.join(per)} {first} .. {last}: {stored} action(s)")
         else:
-            failed.append(f"{', '.join(per)} {start} .. {upto}")
+            failed.append(f"{', '.join(per)} {first} .. {last}")
     if failed:
         raise StepFailed("no source gave corporate actions for " + "; ".join(failed))
     with run.write(None, data=False) as w:
