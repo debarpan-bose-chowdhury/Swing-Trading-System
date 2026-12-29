@@ -88,9 +88,10 @@ def main(argv: list[str] | None = None) -> int:
         pinned = json.loads((REPO / "backtest" / "holdout.json").read_text(encoding="utf-8")).get("start")
     except (OSError, ValueError, AttributeError):
         pinned = None
-    if not pinned:  # every backtest and HPO case copies this file: unpinned, their runs would pin a later start and read the holdout
+    if not pinned and any(c.area in ("backtest", "examples", "hpo") for c in cases):
+        # the backtest and HPO cases copy this file: unpinned, their runs would pin a later start and read the holdout
         return _refuse(f"{REPO / 'backtest' / 'holdout.json'} has no pinned start; copy the holdout.json that holds your pinned start "
-                       "into this checkout's backtest folder first")
+                       "into this checkout's backtest folder first, or leave those areas out with --only")
     now = now_ist()
     if now.hour >= 20 and not args.anytime:
         return _refuse("it is between 20:00 and midnight IST, when the scheduled tasks write the store and the records; run it "
