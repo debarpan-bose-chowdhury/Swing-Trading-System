@@ -45,6 +45,17 @@ class Windows(unittest.TestCase):
             self.assertAlmostEqual(row.excess, row.cagr - row.benchCagr, places=5)
         self.assertEqual(len(windows(nav.iloc[:-1], bench, SCHEDULE)), 7)  # one day short of ten years: the last window drops
 
+    def test_a_benchmark_missing_days_still_ties_with_the_same_growth(self):
+        """S1-EV-023: the missing days shortened the benchmark's span, so its CAGR came out too high."""
+        days = weekdays_between("2014-01-01", "2018-01-01")
+        curve = pd.Series([100 * 1.0004 ** i for i in range(len(days))], index=days)
+        no_tax = [{"from": "2007-04-01", "stcgPct": 0.0, "ltcgPct": 0.0, "ltcgExemptionInr": 0, "cessPct": 0.0}]
+        holed = curve[[i % 10 != 5 for i in range(len(days))]]
+        for excess in windows(curve, holed, no_tax).excess:
+            self.assertAlmostEqual(excess, 0.0, places=3)
+        with self.assertRaisesRegex(ValueError, "no value between"):
+            windows(curve, curve[:5], no_tax, years=1)
+
     def test_step_and_years(self):
         days = weekdays_between("2014-01-01", "2024-01-01")
         nav = pd.Series(1_000_000.0, index=days)

@@ -70,7 +70,8 @@ class BacktestTax(unittest.TestCase):
         self.assertAlmostEqual(t["stcgTaxInr"], 0.20 * 10000.0, places=6)  # the STT (210) was the only charge: the gross gain is taxed
 
     def test_the_rows_in_force_by_date(self):
-        self.assertEqual(tax.row_at(SCHEDULE, "2000-01-01")["from"], "2008-04-01")  # earlier dates: the first row
+        self.assertEqual(tax.row_at(SCHEDULE, "2000-01-01")["from"], "2007-04-01")  # earlier dates: the first row
+        self.assertEqual([tax.row_at(SCHEDULE, d)["stcgPct"] for d in ("2008-03-31", "2008-04-01")], [0.10, 0.15])
         self.assertEqual(tax.row_at(SCHEDULE, "2024-07-22")["stcgPct"], 0.15)
         self.assertEqual(tax.row_at(SCHEDULE, "2024-07-23")["stcgPct"], 0.20)
 

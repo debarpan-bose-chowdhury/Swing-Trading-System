@@ -23,9 +23,12 @@ def _read(path: Path) -> dict:
         return dict(pairs)
 
     try:
-        return json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=no_twins)
+        doc = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=no_twins)
     except json.JSONDecodeError as e:
         raise ValueError(f"{path}: not valid JSON ({e})") from None
+    if not isinstance(doc, dict):
+        raise ValueError(f"{path}: a JSON object expected")
+    return doc
 
 
 def _overlay(base: dict, extra: dict, where: str) -> dict:
@@ -70,6 +73,8 @@ def check(cfg: Mapping, where: str = "evaluator/config.json") -> None:
     tax = cfg.get("tax")
     if not isinstance(tax, dict) or not isinstance(tax.get("confirmed"), bool) or not isinstance(tax.get("schedule"), list) or not tax["schedule"]:
         raise ValueError(f"{where}: tax needs schedule (rows) and confirmed (true or false)")
+    if extra := sorted(set(tax) - {"schedule", "confirmed"} - FREE_KEYS):
+        raise ValueError(f"{where}: tax: unknown key(s) {', '.join(extra)}")
     froms = [r.get("from") if isinstance(r, dict) else None for r in tax["schedule"]]
     if not all(_is_date(d) for d in froms) or froms != sorted(set(froms)):
         raise ValueError(f"{where}: tax.schedule: rows with ascending, unique ISO 'from' dates")

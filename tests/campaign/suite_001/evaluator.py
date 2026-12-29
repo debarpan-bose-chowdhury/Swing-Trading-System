@@ -233,10 +233,11 @@ def no_secret(ctx: Context) -> None:
 # (education 2% + higher education 1%); s.112A 10% over Rs 1 lakh from 1 Apr 2018 with 4% health and education cess; Finance (No.2)
 # Act 2024: 20% STCG and 12.5% LTCG on transfers from 23 Jul 2024, exemption Rs 1.25 lakh
 @case("S1-EV-010", area=AREA, angle="economist", severity="high", title="The shipped tax schedule is the law's rates and dates",
-      expected="rows 2008-04-01 (15%, 0%, 0, 3%), 2018-04-01 (15%, 10%, 100000, 4%), 2024-07-23 (20%, 12.5%, 125000, 4%)")
+      expected="rows 2007-04-01 (10%, 0%, 0, 3%), 2008-04-01 (15%, 0%, 0, 3%), 2018-04-01 (15%, 10%, 100000, 4%), 2024-07-23 (20%, 12.5%, 125000, 4%)")
 def schedule_law(ctx: Context) -> None:
     got = _ev(ctx, 'out(CFG["tax"]["schedule"])')
-    want = [{"from": "2008-04-01", "stcgPct": 0.15, "ltcgPct": 0.0, "ltcgExemptionInr": 0, "cessPct": 0.03},
+    want = [{"from": "2007-04-01", "stcgPct": 0.10, "ltcgPct": 0.0, "ltcgExemptionInr": 0, "cessPct": 0.03},
+            {"from": "2008-04-01", "stcgPct": 0.15, "ltcgPct": 0.0, "ltcgExemptionInr": 0, "cessPct": 0.03},
             {"from": "2018-04-01", "stcgPct": 0.15, "ltcgPct": 0.1, "ltcgExemptionInr": 100000, "cessPct": 0.04},
             {"from": "2024-07-23", "stcgPct": 0.2, "ltcgPct": 0.125, "ltcgExemptionInr": 125000, "cessPct": 0.04}]
     rows = [{k: r.get(k) for k in ("from", "stcgPct", "ltcgPct", "ltcgExemptionInr", "cessPct")} for r in got]

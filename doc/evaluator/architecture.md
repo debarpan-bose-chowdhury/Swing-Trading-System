@@ -6,7 +6,7 @@ How the Evaluator is built. What it does and how to run it is in [guide.md](guid
 
 | Path | Is |
 |---|---|
-| `evaluator/api.py` | the one way in: `settings`, `metrics`, `cagr`, `per_year`, `stress`, `tax_by_year`, `post_tax_curve`, `buy_and_hold_after_tax`, `windows`, `verdict`, `overfitting`, `weekly_stats`, `tax_estimate` |
+| `evaluator/api.py` | the one way in: `settings`, `metrics`, `per_year`, `stress`, `tax_by_year`, `post_tax_curve`, `versus_taxed_benchmark`, `windows`, `verdict`, `overfitting`, `weekly_stats`, `tax_estimate` |
 | `evaluator/core/` | the pure maths, standard library, numpy and pandas only: `stats.py` (performance, risk, the live report), `metrics.py` (a run's metrics), `verdict.py` (windows, pass or fail), `tax.py` (the one tax rule), `overfitting.py` (the four checks) |
 | `evaluator/adapters/portfolio.py` | what it asks the portfolio, through `portfolio.api` only, imported lazily |
 | `evaluator/config.py`, `config.json` | its settings and their checks |

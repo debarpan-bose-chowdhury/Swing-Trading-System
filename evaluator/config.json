@@ -3,6 +3,7 @@
   "evaluator": { "benchmark": "NIFTY 50", "riskFreeRatePct": 0.055, "tradingDaysPerYear": 252, "minObs": 60, "bearRegime": "BEAR" },
   "tax": {
     "schedule": [
+      { "from": "2007-04-01", "stcgPct": 0.10, "ltcgPct": 0.0, "ltcgExemptionInr": 0, "cessPct": 0.03 },
       { "from": "2008-04-01", "stcgPct": 0.15, "ltcgPct": 0.0, "ltcgExemptionInr": 0, "cessPct": 0.03 },
       { "from": "2018-04-01", "stcgPct": 0.15, "ltcgPct": 0.1, "ltcgExemptionInr": 100000, "cessPct": 0.04 },
       { "from": "2024-07-23", "stcgPct": 0.20, "ltcgPct": 0.125, "ltcgExemptionInr": 125000, "cessPct": 0.04 }
