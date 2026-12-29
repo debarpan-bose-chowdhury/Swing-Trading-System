@@ -258,3 +258,188 @@ rows("S2-BT", "backtest", _backtest, [
     ("surv.proxy", "off", "surv", "a word for false counts as true"),
     ("costs", [], "costs", "a list for the cost changes"),
 ])
+
+
+# --- the Engine: engine.json through its own loader, as every stage reads it -----------------------------------------------------
+def _engine(ctx: Context, path: str, value: object) -> tuple[bool, str]:
+    doc = changed(json.loads((REPO / "app" / "config" / "engine.json").read_text(encoding="utf-8")), path, value)
+    file = ctx.scratch / "engine.json"
+    file.write_text(json.dumps(doc), encoding="utf-8")
+    home = ctx.scratch / "engine"
+    home.mkdir()
+    said = ctx.api("app", f"""
+from pathlib import Path
+from app.services import common
+common.fileio.read_json = lambda path, *a, **k: json.loads(Path({str(file)!r}).read_text(encoding="utf-8"))
+try:
+    common.load_config("run", {{"ENGINE_HOME": {str(home)!r}}})
+    print(json.dumps(None))
+except ValueError as e:
+    print(json.dumps(str(e)))
+except Exception as e:
+    print(json.dumps(f"Traceback: {{type(e).__name__}}: {{e}}"))
+""")
+    return said is not None, said or ""
+
+
+rows("S2-EN", "engine", _engine, [
+    ("placeholders", True, "placeholders", "example values must not start a live run", "high"),
+    ("placeholders", "false", "placeholders", "a word for false"),
+    ("placeholders", None, "placeholders", "null is neither yes nor no"),
+    ("placeholders", DROP, "placeholders", "a missing key"),
+    ("gate.index", "NIFTY 50", "gate.index", "the store's name where the gate's symbol belongs"),
+    ("gate.index", DROP, "index", "a missing key is named, not a crash"),
+    ("gate.maxMissingShare", 10, "maxMissingShare", "percent typed where a share belongs: a day with no prices would pass", "high"),
+    ("gate.maxMissingShare", 0, OK, "no missing stock allowed"),
+    ("gate.maxMissingShare", 1, "maxMissingShare", "a gate that lets a day without any price through", "high"),
+    ("gate.maxLedgerLagTradingDays", -1, "maxLedgerLagTradingDays", "a record newer than today"),
+    ("gate.maxLedgerLagTradingDays", 0.5, "maxLedgerLagTradingDays", "half a day"),
+    ("gate.maxLedgerLagTradingDays", True, "maxLedgerLagTradingDays", "true is not 1"),
+    ("gate.retryUntil", "8:00", "retryUntil", "a time without its leading zero sorts wrongly"),
+    ("gate.retryUntil", "24:00", "retryUntil", "a time that does not exist"),
+    ("gate.retryUntil", "08:00\n", "retryUntil", "a line break at the end"),
+    ("gate.retryuntil", "08:00", "gate.retryuntil", "a typo in the letter case is named"),
+    ("shadow.enabled", 1, "shadow", "1 for true"),
+    ("shadow.carryOverDays", -1, "shadow", "a signal cannot expire before it is given"),
+    ("shadow.carryOverDays", 0, OK, "no retry"),
+    ("signals.retentionWeeks", 0, "retentionWeeks", "every signal file would be deleted", "high"),
+    ("signals.retentionWeeks", 1, OK, "the least"),
+    ("lock.staleAfterHours", INF, "staleAfterHours", "a dead run's lock would block for ever", "high"),
+    ("lock.staleAfterHours", -1, "staleAfterHours", "a live run's lock would be taken", "high"),
+    ("mail.smtpPort", 70000, "smtpPort", "no such port"),
+    ("mail.smtpPort", "587", "smtpPort", "a number in quotes"),
+    ("mail.recipients", "me@example.com", "recipients", "one address without its list"),
+    ("mail.recipients", ["me"], "recipients", "no address"),
+    ("mail.recipients", ["me@example.com\nBcc: other@example.com"], "recipients", "a line break adds a hidden recipient", "high"),
+    ("mail.password", "x", "mail.password", "a secret has no place in the committed file", "high"),
+    ("mail", DROP, "mail", "a missing block"),
+])
+
+
+# --- the account: what suite 1's malformed files did not hold (S1-RK-060 to 065) ------------------------------------------------
+def _account(ctx: Context, path: str, value: object) -> tuple[bool, str]:
+    doc = changed(json.loads((REPO / "backtest" / "config" / "accounts" / "default.json").read_text(encoding="utf-8")), path, value)
+    said = ctx.api("risk", f"""
+from risk.core.account import AccountError, parse_account
+try:
+    parse_account({json.dumps(doc)!r})
+    print(json.dumps(None))
+except AccountError as e:
+    print(json.dumps(str(e)))
+""")
+    return said is not None, said or ""
+
+
+rows("S2-RK", "risk", _account, [
+    ("tradingState", "Active", "tradingState", "a capital letter", "high"),
+    ("tradingState", None, "tradingState", "null is no state", "high"),
+    ("tradingState", ["active"], "tradingState", "a list"),
+    ("capitalCapInr", 0, "capitalCapInr", "no capital: null means no cap, 0 is not null", "high"),
+    ("capitalCapInr", 1, OK, "the parser knows no least amount"),
+    ("capitalCapInr", NAN, "NaN", "NaN compares false with everything", "high"),
+    ("maxInvestedPct", 100, "maxInvestedPct", "percent typed where a fraction belongs", "high"),
+    ("maxInvestedPct", 1.0000001, "maxInvestedPct", "a hair of leverage", "high"),
+    ("heatCapPct", 0, "heatCapPct", "no risk at all: halted is the word for that"),
+    ("heatCapPct", 12, "heatCapPct", "percent typed where a fraction belongs", "high"),
+    ("cashBufferPct", 1, OK, "all cash is a choice the range allows"),
+    ("cashBufferPct", False, "cashBufferPct", "false is not 0"),
+    ("nameCapPct.SmallCap", 0.5, OK, "larger than LargeCap's: the owner's choice, in range"),
+    ("nameCapPct.smallCap", 0.05, "nameCapPct.smallCap", "a typo in the letter case is named"),
+    ("nameCapPct.SmallCap", DROP, "nameCapPct.SmallCap", "a bucket without its cap", "high"),
+    ("minOrder.newPctOfNav", 3, "minOrder.newPctOfNav", "percent typed where a fraction belongs"),
+    ("minOrder.newInr", -1, "minOrder.newInr", "a negative least order"),
+    ("maxOrderInr", 0, "maxOrderInr", "no order at all: null means no limit"),
+    ("maxOrdersPerDay", 0, "maxOrdersPerDay", "no order at all"),
+    ("maxOrdersPerDay", 1.0, "maxOrdersPerDay", "a decimal for a count"),
+    ("volatilityCap.windowDays", 1, "volatilityCap.windowDays", "no volatility from one day"),
+    ("volatilityCap.windowDays", 2, OK, "the least window"),
+    ("volatilityCap.targetPct", 15, "volatilityCap.targetPct", "percent typed where a fraction belongs", "high"),
+    ("liquidity.advDays", 0, "liquidity.advDays", "an average over no day"),
+    ("liquidity.maxParticipationPct.MidCap", 1, "liquidity.maxParticipationPct.MidCap", "the whole market's volume in one order", "high"),
+    ("surveillance.maxListAgeDays", -1, "surveillance.maxListAgeDays", "a list from tomorrow"),
+    ("surveillance.maxListAgeDays", 3650, "surveillance.maxListAgeDays", "a list ten years old would count as fresh", "high"),
+    ("surveillance.blockEntryBandPct", 7, "surveillance.blockEntryBandPct", "no such NSE band"),
+    ("surveillance.exitOn", ["ASM"], "surveillance.exitOn", "a list the rule does not know"),
+    ("surveillance.exitOn", [], OK, "no forced exit is the owner's choice"),
+    ("doNotTrade", ["reliance"], "doNotTrade", "small letters match no symbol: the stock would be bought", "high"),
+    ("doNotTrade", ["RELIANCE.NS"], "doNotTrade", "Yahoo's name matches no symbol", "high"),
+    ("doNotTrade", ["RELIANCE", "RELIANCE"], "doNotTrade", "a symbol twice"),
+    ("doNotTrade", ["M&M", "BAJAJ-AUTO", "3MINDIA"], OK, "real NSE symbols with & and - and a leading digit"),
+    ("live.since", "2026-13-01", "live.since", "a month that does not exist"),
+    ("live.pin", "1.0", "live.pin", "a pin of two parts"),
+    ("live.values", "values/../account.json", "live.values", "a path out of values/", "high"),
+    ("paper.0.startCapitalInr", 0, "paper[0].startCapitalInr", "a paper portfolio with no money"),
+    ("paper.0.values", "values/regime_weekly.json", "paper[0]", "the live entry again on paper"),
+    ("drawdown.maxDrawdownPct", 1, "drawdown.maxDrawdownPct", "a cushion that is the whole account", "high"),
+    ("drawdown.multiplier", 0, "drawdown.multiplier", "never invested"),
+    ("drawdown.multiplier", 0.5, "drawdown.multiplier", "below 1/maxDrawdownPct the cap is under 100% even at a high"),
+    ("drawdown.restartFrom", "2026-02-29", "drawdown.restartFrom", "a day that does not exist"),
+    ("drawdown.kind", "none", "drawdown.kind", "no such rule: the lock must not be switched off by a word", "high"),
+])
+
+
+# --- a strategy's declared settings: one Param, one value (strategy_sdk.core.params) -------------------------------------------
+def _param(declared: str, value: str) -> Callable[[Context], str | None]:
+    return lambda ctx: ctx.api("strategy_sdk", f"""
+from strategy_sdk.core.errors import SettingsInvalid
+from strategy_sdk.core.params import Param, Settings
+inf, nan = float("inf"), float("nan")
+try:
+    got = Settings.build({{"x": Param.{declared}}}, {{"x": {value}}}, "campaign.json").x
+    print(json.dumps(["ok", repr(got)]))
+except SettingsInvalid as e:
+    print(json.dumps(["refused", str(e)]))
+""")
+
+
+# declaration, value given, the value stored (None: refused, naming x, the file or Param), why
+PARAMS = [
+    ("int(1, 10, default=5)", "10", "10", "the upper end is inside"),
+    ("int(1, 10, default=5)", "11", None, "one above the range"),
+    ("int(1, 10, default=5)", "5.0", None, "a decimal for a whole number"),
+    ("int(1, 10, default=5)", "True", None, "true is not 1"),
+    ("int(1, 10, default=5)", "'5'", None, "a number in quotes"),
+    ("int(1, 10, default=5)", "None", None, "null is not the default"),
+    ("int(2, 10, default=2, step=4)", "6", "6", "on the grid 2, 6, 10"),
+    ("int(2, 10, default=2, step=4)", "4", None, "between two grid points"),
+    ("int(0, 10**12, default=0, step=2)", "3", None, "off the grid on a wide range: the tolerance grows with the range"),
+    ("int(1, 10, default=11)", "5", None, "a default out of its own range"),
+    ("int(10, 1, default=5)", "5", None, "a range upside down"),
+    ("int(1, 10, default=5, step=0)", "5", None, "a step of nothing"),
+    ("int(1, 1, default=1)", "1", "1", "a range of one value"),
+    ("float(0.0, 1.0, default=0.5)", "1", "1.0", "a whole number is stored as a decimal"),
+    ("float(0.0, 1.0, default=0.5)", "nan", None, "NaN"),
+    ("float(0.0, 1.0, default=0.5)", "inf", None, "endless"),
+    ("float(0.0, 1.0, default=0.5)", "-1e-12", None, "just below the range"),
+    ("float(0.0, 1.0, default=0.1, step=0.1)", "0.1 + 0.2", "0.3", "0.30000000000000004 is the grid point 0.3"),
+    ("float(0.0, 1.0, default=0.1, step=0.1)", "0.35", None, "between two grid points"),
+    ("float(0.0, 1.0, default=0.0, step=0.3)", "1.0", None, "the upper end is not on the grid"),
+    ("float(0.0, inf, default=0.5)", "0.5", None, "an endless range cannot be searched"),
+    ("float(0.0, 1.0, default=0.5, step=nan)", "0.5", None, "a NaN step"),
+    ("choice([1, 2], default=1)", "True", None, "true equals 1 in Python but is another choice"),
+    ("choice([1, 2], default=1)", "1.0", None, "1.0 equals 1 in Python but is another choice"),
+    ("choice(['a', 'b'], default='a')", "'A'", None, "a capital letter"),
+    ("choice([1, True], default=1)", "True", "True", "1 and true may both be offered"),
+    ("choice([], default=None)", "None", None, "nothing to choose"),
+    ("choice(['a', 'a'], default='a')", "'a'", None, "a choice offered twice counts double in HPO"),
+    ("bool(default=False)", "1", None, "1 is not true"),
+    ("bool(default=False)", "'true'", None, "a word for true"),
+]
+
+
+def _register_param(n: int, declared: str, value: str, stored: str | None, why: str) -> None:
+    ask = _param(declared, value)
+
+    @case(f"S2-SDK-{n:03d}", area="sdk", angle="architect", title=f"Param.{declared} given {value}: {why}",
+          expected="refused, naming the setting" if stored is None else f"stored as {stored}")
+    def _(ctx: Context) -> None:
+        verdict, said = ask(ctx)
+        if stored is None:
+            check(verdict == "refused", f"accepted and stored as {said}", "refuse it")
+            check("x: " in said or "Param(" in said, f"refused without naming the setting: {said}", "name it", "low")
+        else:
+            check(verdict == "ok" and said == stored, f"{verdict}: {said}", f"store {stored}")
+
+
+for _n, _row in enumerate(PARAMS, 1):
+    _register_param(_n, *_row)
