@@ -2,5 +2,8 @@
 
 from tests.campaign.suite_002 import (  # noqa: F401 - importing a module registers its cases
     figures,
+    money,
+    orders,
+    prices,
     settings,
 )
