@@ -11,8 +11,8 @@ Amended (27 Dec 2026, docs audit): the label's default is `<strategy.name>.<sett
 `--settings` with another file drops the config's label the same way. The recorded openings are
 `momentum_rotation.regime_weekly`, `momentum_rotation.vol_adjusted_monthly` and its `_keep30` and `_no_small` variants (the old
 `live_rules`, `simple`, `simple_keep30`, `simple_no_small`); the overlays are `backtest/config/vol_adjusted_monthly*.json`, and
-`vol_adjusted_monthly.json` sets no label. The committed `backtest/holdout.json` holds no start (`"start": null`): each checkout
-pins its own on its first run that needs it. `backtest.parity` no longer exists.
+`vol_adjusted_monthly.json` sets no label. The committed `backtest/holdout.json` holds the start, 2024-12-11 (Dec 29, 2026: a start each
+checkout pinned for itself was lost to a merge on the trading PC and differed between checkouts). `backtest.parity` no longer exists.
 
 ## Context
 
