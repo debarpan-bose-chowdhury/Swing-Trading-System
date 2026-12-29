@@ -10,7 +10,8 @@ Run it from the repository folder with the root environment, outside the schedul
     .venv\\Scripts\\python.exe -m tests.campaign --suite 1
     .venv\\Scripts\\python.exe -m tests.campaign --suite 1 --continue     (after the PC went off or the run was stopped)
 
-Results: <home>/suite_NNN/results.jsonl (one line per case run; --continue runs again those that were skipped or hit a case error), summary.md (counts by angle and area,
+Results: <home>/suite_NNN/results.jsonl (one line per case run; --continue runs again the skipped ones and case errors),
+summary.md (counts by angle and area,
 every defect with what was expected and seen; amounts, quantities and secrets hidden, so it can be shared) and summary.json.
 Default home C:\\ReviewCampaign. Exit 0 when every case passed or was skipped, 1 when a defect was found, 2 when it could not start.
 """
