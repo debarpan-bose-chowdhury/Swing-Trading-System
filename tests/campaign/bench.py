@@ -220,21 +220,22 @@ class Context:
 
 # --- the sandbox ---------------------------------------------------------------------------------------------------------
 def make_sandbox(sandbox: Path, env_real: Mapping[str, str], log: Callable[[str], None]) -> None:
-    """Copy each real home into the sandbox once per suite (a marker says it is complete), leaving out logs, backups and secret
-    files (credentials.env: a case that needs the broker reads the secrets as the runner does)."""
+    """Copy each real home into the sandbox once per suite, leaving out logs, backups and secret files (credentials.env: a case
+    that needs the broker reads the secrets as the runner does). .complete lists the homes copied: a home set on the PC since then
+    is copied on the next start, the others are kept."""
     done = sandbox / ".complete"
-    if done.exists():
-        return
-    shutil.rmtree(sandbox, ignore_errors=True)
+    copied = set(json.loads(done.read_text(encoding="utf-8"))) if done.exists() else set()
     for var in HOMES:
         dest = sandbox / var.removesuffix("_HOME").lower()
         src = env_real.get(var)
-        if src and Path(src).is_dir():
-            log(f"copying {var} into the sandbox")
-            shutil.copytree(src, dest, ignore=shutil.ignore_patterns("logs", "backup", "*.lock", "*.tmp", "*_before-switch.duckdb", "*.env"))
-        else:
+        if var in copied or not (src and Path(src).is_dir()):
             dest.mkdir(parents=True, exist_ok=True)
-    done.write_text(now_ist().isoformat(), encoding="utf-8")
+            continue
+        log(f"copying {var} into the sandbox")
+        shutil.rmtree(dest, ignore_errors=True)
+        shutil.copytree(src, dest, ignore=shutil.ignore_patterns("logs", "backup", "*.lock", "*.tmp", "*_before-switch.duckdb", "*.env"))
+        copied.add(var)
+        done.write_text(json.dumps(sorted(copied)), encoding="utf-8")
 
 
 def fingerprint_homes(env_real: Mapping[str, str]) -> dict[str, str]:

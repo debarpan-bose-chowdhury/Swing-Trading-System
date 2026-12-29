@@ -10,7 +10,7 @@ Run it from the repository folder with the root environment, outside the schedul
     .venv\\Scripts\\python.exe -m tests.campaign --suite 1
     .venv\\Scripts\\python.exe -m tests.campaign --suite 1 --continue     (after the PC went off or the run was stopped)
 
-Results: <home>/suite_NNN/results.jsonl (one line per finished case; --continue skips them), summary.md (counts by angle and area,
+Results: <home>/suite_NNN/results.jsonl (one line per case run; --continue runs again those that were skipped or hit a case error), summary.md (counts by angle and area,
 every defect with what was expected and seen; amounts, quantities and secrets hidden, so it can be shared) and summary.json.
 Default home C:\\ReviewCampaign. Exit 0 when every case passed or was skipped, 1 when a defect was found, 2 when it could not start.
 """
@@ -26,6 +26,8 @@ import sys
 from pathlib import Path
 
 from tests.campaign.bench import CASES, HOMES, MARKER, REPO, Results, Scrubber, default_home, make_sandbox, now_ist, run_case, summary
+
+FINISHED = ("pass", "defect")  # --continue runs a skipped case or a case error again
 
 
 def _refuse(why: str) -> int:
@@ -50,7 +52,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--suite", type=int, required=True)
     p.add_argument("--home", type=Path, default=default_home())
     mode = p.add_mutually_exclusive_group()
-    mode.add_argument("--continue", dest="resume", action="store_true", help="carry on: skip the cases already finished")
+    mode.add_argument("--continue", dest="resume", action="store_true",
+                      help="carry on: run again every case not yet passed or failed (skipped ones too, once the PC has what they need)")
     mode.add_argument("--fresh", action="store_true", help="drop this suite's results and sandbox and start it again")
     p.add_argument("--only", nargs="*", default=[], help="case ids, areas or angles")
     p.add_argument("--list", action="store_true", help="print the suite's cases and stop")
@@ -94,12 +97,12 @@ def main(argv: list[str] | None = None) -> int:
         return _refuse(f"suite {args.suite} already has {len(done)} finished cases in {folder}; add --continue, or --fresh to start again")
     scrub = Scrubber(env)
     sandbox = folder / "sandbox"
-    if any(c.writes for c in cases if c.id not in done):
+    if any(c.writes for c in cases if done.get(c.id, {}).get("status") not in FINISHED):
         make_sandbox(sandbox, env, lambda s: print(f"campaign: {s}", flush=True))
     state_path = folder / "state.json"
     state = json.loads(state_path.read_text(encoding="utf-8")) if state_path.exists() else {"started": now.isoformat(timespec="seconds")}
-    todo = [c for c in cases if c.id not in done]
-    print(f"campaign: suite {args.suite}, {len(cases)} cases, {len(done)} already finished, {len(todo)} to run; results in {folder}", flush=True)
+    todo = [c for c in cases if done.get(c.id, {}).get("status") not in FINISHED]
+    print(f"campaign: suite {args.suite}, {len(cases)} cases, {len(cases) - len(todo)} already finished, {len(todo)} to run; results in {folder}", flush=True)
     for n, c in enumerate(todo, 1):
         print(f"[{n}/{len(todo)}] {c.id} {c.angle} {c.title}", flush=True)
         row = run_case(c, root, sandbox, env, scrub)
