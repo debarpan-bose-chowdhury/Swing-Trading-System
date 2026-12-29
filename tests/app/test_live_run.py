@@ -9,6 +9,8 @@ import dataclasses
 import json
 import os
 import shutil
+import subprocess
+import sys
 import textwrap
 import time
 from unittest.mock import patch
@@ -407,6 +409,9 @@ class Review(LiveEnv):
         """A live session that never returns is stopped at the limit: that day's strategy check fails (no strategy orders, the risk
         sells still go out), and the shadow and the rest of the run go on. The process it ran in, and one it started, are ended."""
         pids = self.root / "pids"
+        pids.touch()
+        if sys.platform == "win32":  # the strategy's process runs at the low integrity level: only a file of that level lets it write
+            subprocess.run(["icacls", str(pids), "/setintegritylevel", "L"], check=True, capture_output=True)
         self.score(f"""
             if ctx.mode == "live":
                 import os, subprocess, sys, time

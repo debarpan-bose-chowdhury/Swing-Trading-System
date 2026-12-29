@@ -69,11 +69,11 @@ class Defect(Exception):  # noqa: N818 - the tester's word
         self.seen, self.fix, self.severity = str(seen), fix, severity
 
 
-class CaseBug(Exception):  # noqa: N818
+class CaseBug(Exception):  # noqa: N818 - a verdict on the case, not an error of the system
     """The case broke a bench rule (a write command on the real homes): a fault in the case, not in the system."""
 
 
-class Skip(Exception):  # noqa: N818
+class Skip(Exception):  # noqa: N818 - no error: the case can't run here
     """The PC lacks what the case needs (a home, a secret, a trading day): not a pass, not a defect."""
 
 
@@ -338,8 +338,12 @@ def run_case(c: Case, home: Path, sandbox: Path, env_real: dict[str, str], scrub
 
 
 def summary(suite: int, rows: list[dict], started: str, finished: str, total: int) -> str:
-    by = lambda key: sorted({r[key] for r in rows})  # noqa: E731
-    count = lambda rs, s: sum(1 for r in rs if r["status"] == s)  # noqa: E731
+    def by(key: str) -> list[str]:
+        return sorted({r[key] for r in rows})
+
+    def count(rs: list[dict], s: str) -> int:
+        return sum(1 for r in rs if r["status"] == s)
+
     defects = sorted((r for r in rows if r["status"] == "defect"), key=lambda r: (SEVERITIES.index(r["severity"]), r["id"]))
     lines = [f"# Review campaign: suite {suite} summary", "",
              f"Run on {os.environ.get('COMPUTERNAME', 'this PC')} from {started} to {finished} IST. {len(rows)} of {total} cases ran: "

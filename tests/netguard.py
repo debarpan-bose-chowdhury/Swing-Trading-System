@@ -30,6 +30,15 @@ def _local(host) -> bool:
         return False
 
 
+def _guarded_send(sendto):
+    def guarded(sock: socket.socket, data, *args):  # sendto(data, address) or sendto(data, flags, address)
+        if isinstance(args[-1], tuple) and not _local(args[-1][0]):
+            raise NetworkBlocked(f"a test tried to send to {args[-1]!r}; tests run offline (tests/netguard.py)")
+        return sendto(sock, data, *args)
+
+    return guarded
+
+
 def _guarded_connect(connect):
     def guarded(sock: socket.socket, address):
         if isinstance(address, tuple) and not _local(address[0]):  # not a tuple: an AF_UNIX path
@@ -39,11 +48,11 @@ def _guarded_connect(connect):
     return guarded
 
 
-def _guarded_lookup(getaddrinfo):
+def _guarded_lookup(lookup):
     def guarded(host, *args, **kwargs):
         if not _local(host.decode() if isinstance(host, bytes) else host):
             raise NetworkBlocked(f"a test tried to look up {host!r}; tests run offline (tests/netguard.py)")
-        return getaddrinfo(host, *args, **kwargs)
+        return lookup(host, *args, **kwargs)
 
     return guarded
 
@@ -62,7 +71,9 @@ def block_network(monkeypatch):
     fail the test at teardown if it tried curl_cffi, even when the caller swallowed the refusal."""
     for name in PROXY_VARIABLES:
         monkeypatch.delenv(name, raising=False)
-    monkeypatch.setattr(socket, "getaddrinfo", _guarded_lookup(socket.getaddrinfo))
+    for name in ("getaddrinfo", "gethostbyname", "gethostbyname_ex"):
+        monkeypatch.setattr(socket, name, _guarded_lookup(getattr(socket, name)))
+    monkeypatch.setattr(socket.socket, "sendto", _guarded_send(socket.socket.sendto))
     monkeypatch.setattr(socket.socket, "connect", _guarded_connect(socket.socket.connect))
     monkeypatch.setattr(socket.socket, "connect_ex", _guarded_connect(socket.socket.connect_ex))
     attempts = []

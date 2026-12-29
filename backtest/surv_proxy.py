@@ -24,8 +24,8 @@ import pandas as pd
 
 from backtest import config, pit
 from backtest import errors as cli
+from backtest.data import MarketData, stored_lists
 from backtest.files import read_json, write_text_atomic
-from marketdata.api import MarketData, surveillance_lists
 
 
 def no_surveillance(asof: str) -> dict:
@@ -77,19 +77,6 @@ def surveillance_for(data: pit.PitData, cfg: dict) -> Callable[[str], dict]:
     """The callable simulate() takes: the proxy when the thresholds are set and enabled, else the 'not modelled' placeholder."""
     p = cfg["surv"]
     return Proxy(data, p) if p["proxy"] else no_surveillance
-
-
-def stored_lists(md: MarketData) -> dict[str, dict]:
-    """Every day the store holds surveillance lists for -> that day's lists as the app reads them (marketdata.api.surveillance_lists), each
-    stock named as it was on that day. Walked back from the newest day, one stored day a view: a stored day holds all four lists, so
-    a list whose newest rows are older was empty that day."""
-    out, view = {}, md
-    with md.reading():
-        while not (rows := view.surveillance()).empty:
-            day = str(rows.date.max())
-            out[day] = surveillance_lists(rows[rows.date == day], day)
-            view = md.as_of((pd.Timestamp(day) - pd.Timedelta(days=1)).date().isoformat())
-    return dict(sorted(out.items()))
 
 
 def snapshot(cfg: dict, md: MarketData) -> int:

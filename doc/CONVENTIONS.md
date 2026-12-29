@@ -1,6 +1,6 @@
 # Conventions
 
-Applies to `app/`, `backtest/`, `hpo/`, `marketdata/`, `news/`, `portfolio/`, `risk/`, `strategy_sdk/`, `tests/`, `doc/` and CI. Ruff and test checks fail CI; "review" blocks approval. A deviation needs a recorded exception (§16).
+Applies to `app/`, `backtest/`, `evaluator/`, `health/`, `hpo/`, `marketdata/`, `news/`, `portfolio/`, `risk/`, `strategy_sdk/`, `tests/`, `doc/` and CI. Ruff and test checks fail CI; "review" blocks approval. A deviation needs a recorded exception (§16).
 
 Some rules name a check that the follow-up work adds (PR-W and PR-H). Until it lands, such a rule binds new code through review.
 
@@ -129,7 +129,7 @@ All writes in `app/`, `backtest/`, `marketdata/`, `portfolio/` and `strategy_sdk
 
 ## 12. Packaging and locks
 
-- Today: eight uv projects (the root, `backtest`, `hpo`, `marketdata`, `news`, `portfolio`, `risk`, `strategy_sdk`), each with a `dev` group; after PR-W, one workspace (members `backtest`, `hpo`, `marketdata`), one `uv.lock`, root `dev` group.
+- Today: eleven uv projects (the root, `app`, `backtest`, `evaluator`, `health`, `hpo`, `marketdata`, `news`, `portfolio`, `risk`, `strategy_sdk`), each with a `dev` group; after PR-W, one workspace (members `backtest`, `hpo`, `marketdata`), one `uv.lock`, root `dev` group.
 - **Lock conflicts.** Never hand-merge a lock: take either side, then `uv lock`.
 - **Installs.** Nothing is built from source, so no setup script runs. CI installs with `uv sync --frozen --no-build --no-install-project --no-install-local` and runs with `uv run --frozen --no-sync`; Docker uses `uv sync --frozen` with `UV_NO_BUILD=1` and installs only the app (`--no-dev --no-install-project`).
 - **uv version.** 0.11.32, the version that wrote the locks; `build.yml` pins it in both `setup-uv` steps (`version`) and the three batch Dockerfiles (`Dockerfile.live`, `Dockerfile.market`, `Dockerfile.portfolio`) in their `pip install uv==` line. Lock with the same version; a change of version moves the pin and relocks in one commit.
@@ -140,7 +140,7 @@ All writes in `app/`, `backtest/`, `marketdata/`, `portfolio/` and `strategy_sdk
 
 - **Config.** Root `pyproject.toml`; ruff pinned in the root `dev` group; line length 160.
 - **Rules.** `E, F, W, I, B, C4, SIM, UP, PLW, D100, D104, T20, ANN201`, plus `ANN001` where scoped. `BLE001` is added in PR-H.
-- **First-party packages:** `app`, `backtest`, `hpo`, `marketdata`, `news`, `portfolio`, `risk`, `strategy_sdk`, `tests` (`known-first-party` in the root `pyproject.toml`).
+- **First-party packages:** `app`, `backtest`, `evaluator`, `health`, `hpo`, `marketdata`, `news`, `portfolio`, `risk`, `strategy_sdk`, `tests` (`known-first-party` in the root `pyproject.toml`).
 - **Format.** `ruff format`, adopted in PR-W.
 
 *Check:* `ruff check` in CI.

@@ -94,7 +94,7 @@ class HoldoutFile(unittest.TestCase):
         path = REPO / "backtest/holdout.json"
         before = path.read_bytes()
         data = json.loads(before)
-        self.assertIsNone(data["start"])
+        self.assertIn(data["start"], (None, "2024-12-11"))  # null until a first run pins it; Deba pinned 2024-12-11
         self.assertEqual(sorted(data["strategies"]), SEEDED)
         h = Holdout(path)
         for name in SEEDED:

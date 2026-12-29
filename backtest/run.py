@@ -71,7 +71,7 @@ from evaluator import api as evaluator
 from marketdata.core.calendar import Calendar
 from portfolio.sim import SimLedger
 from strategy_sdk import api as sdk
-from strategy_sdk.core.errors import StrategyCheckFailed
+from strategy_sdk.api import StrategyCheckFailed
 
 ENGINE_VERSION = "1"
 PACKAGES = ("numpy", "pandas", "pyarrow")
@@ -111,7 +111,7 @@ def load_config(overlays=(), sets=(), strategy: str | None = None, account: str 
         cfg["strategy"] = {**s, "settings": settings}
     if account:
         cfg["account"] = account
-    return cfg
+    return config.contain_paths(cfg)  # an overlay's paths too
 
 
 def build_strategy(run: config.RunSetup) -> SdkStrategy:

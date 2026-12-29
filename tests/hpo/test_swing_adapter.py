@@ -184,16 +184,18 @@ def test_config_fingerprint_sees_the_strategy_s_files(monkeypatch):
     cfg = backtest_run.load_config([])
     first = config_fingerprint(cfg)
     settings = Path(sdk.home()) / "momentum_rotation" / "settings" / "regime_weekly.json"
-    original = settings.read_bytes()
+    code = Path(sdk.home()) / "momentum_rotation" / "book.py"
+    original, original_code = settings.read_bytes(), code.read_bytes()
     try:
         settings.write_bytes(original.replace(b'"keep_rank": 0', b'"keep_rank": 1'))
         assert config_fingerprint(cfg) != first
         settings.write_bytes(original)
-        with (Path(sdk.home()) / "momentum_rotation" / "book.py").open("a", encoding="utf-8") as f:
+        with code.open("a", encoding="utf-8") as f:
             f.write("# a comment\n")
         assert config_fingerprint(cfg) != first
     finally:
         settings.write_bytes(original)
+        code.write_bytes(original_code)
 
 
 def test_the_candidate_stacks_on_the_study_overlays(here_tmp):

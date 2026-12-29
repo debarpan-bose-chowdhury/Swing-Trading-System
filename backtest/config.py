@@ -370,7 +370,10 @@ def config_hash(cfg: dict, run: RunSetup, account_sha256: str) -> str:
     file or of the strategy's code is another run, though the paths stay the same).
 
     Everything in the backtest config is hashed, including keys that do not change a result: its `paths` block,
-    `evaluation.holdoutFile` and any overlay's `_note` text, so two runs that differ only there get different hashes."""
+    `evaluation.holdoutFile` and any overlay's `_note` text, so two runs that differ only there get different hashes. The `paths` are
+    hashed as they lie under the working directory: the folder a run starts from is no setting."""
+    if "paths" in cfg:
+        cfg = {**cfg, "paths": {k: Path(os.path.relpath(v)).as_posix() for k, v in cfg["paths"].items()}}
     blob = json.dumps({"backtest": cfg, "strategy": {"params": run.params, "fingerprint": run.loaded.fingerprint, "version": run.version},
                        "costs": run.costs, "evaluator": evaluator.settings(), "account": account_sha256},
                       sort_keys=True,

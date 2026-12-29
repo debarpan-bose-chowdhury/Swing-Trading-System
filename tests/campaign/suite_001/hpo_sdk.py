@@ -1144,7 +1144,10 @@ def sdk_settings_shape(ctx: Context) -> None:
 def sdk_fingerprint_covers(ctx: Context) -> None:
     home, env = _scratch_home(ctx)
     folder = _probe(ctx, env, "campaign_fp")
-    fp = lambda e=env: _sdk(ctx, "fingerprint", "campaign_fp", env=e).out.strip()  # noqa: E731
+
+    def fp(e: dict = env) -> str:
+        return _sdk(ctx, "fingerprint", "campaign_fp", env=e).out.strip()
+
     base = fp()
     (folder / "__pycache__").mkdir()
     (folder / "__pycache__" / "x.pyc").write_bytes(b"\x00")

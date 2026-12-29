@@ -28,7 +28,7 @@ pythonpath = ["."]
 source = ["app", "portfolio", "risk"]
 
 [tool.setuptools.packages.find]
-include = ["app*", "marketdata*", "portfolio*", "risk*"]
+include = ["app*", "evaluator*", "marketdata*", "news*", "portfolio*", "risk*", "strategy_sdk*"]
 
 [tool.ruff]
 line-length = 160
@@ -45,4 +45,4 @@ ignore = ["E731", "SIM108", "SIM117", "C408"]  # house style: named lambdas, mul
 "{app/__main__,app/adapters/schedule,health/cli,evaluator/cli,backtest/health,hpo/health,app/services/stage,backtest/bench,backtest/checks,backtest/run,backtest/surv_proxy,backtest/xcheck,hpo/run,marketdata/__main__,marketdata/cli,marketdata/services/schedule,news/cli,portfolio/cli,portfolio/services/schedule,risk/cli,strategy_sdk/cli,tests/campaign/__main__,tests/examples/daily_bench,tests/portfolio_e2e/__main__,tests/portfolio_e2e/bench,tests/regression}.py" = ["T20"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["app", "backtest", "health", "hpo", "marketdata", "news", "portfolio", "risk", "strategy_sdk", "tests"]
+known-first-party = ["app", "backtest", "evaluator", "health", "hpo", "marketdata", "news", "portfolio", "risk", "strategy_sdk", "tests"]

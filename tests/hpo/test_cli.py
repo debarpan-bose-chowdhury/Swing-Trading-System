@@ -736,10 +736,10 @@ def test_seed_ledger_carries_the_old_names_tries_and_is_idempotent(tmp_path):
     assert "momentum_rotation carries live_rules: 2 tries" in out and "momentum_rotation carries simple: 2 tries" in out
 
 
-def test_the_committed_ledger_counts_every_past_try_under_momentum_rotation():
+def test_the_committed_ledger_keeps_every_past_try_under_momentum_rotation():
     committed = {k: set(v) for k, v in json.loads((REPO / "hpo/tries.json").read_text(encoding="utf-8"))["strategies"].items()}
-    assert committed[STRATEGY] == committed["live_rules"] | committed["simple"]
-    assert len(committed[STRATEGY]) == 74
+    past = committed["live_rules"] | committed["simple"]
+    assert len(past) == 74 and committed[STRATEGY] >= past  # it only grows: a new study adds to it
 
 
 def test_acceptance_spawn_pool(fake, tmp_path):

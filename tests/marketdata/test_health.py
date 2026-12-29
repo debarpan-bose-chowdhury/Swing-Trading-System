@@ -12,6 +12,7 @@ from marketdata import cli, config, health
 from marketdata.errors import Busy
 from marketdata.read import report
 from marketdata.read.status import Status
+from marketdata.services import schedule
 
 IST = timezone(timedelta(hours=5, minutes=30))
 SECRETS = {"ANGEL_API_KEY": "k1", "ANGEL_CLIENT_CODE": "c1", "ANGEL_MPIN": "1234", "ANGEL_TOTP_SECRET": "JBSWY3DPEHPK3PXP"}
@@ -44,7 +45,8 @@ def test_ci_and_the_dry_run(capsys):
     assert r.checks[1].detail == "a fresh store took 20 bars and 1 split, newest 2024-01-12"
 
 
-def test_beast_without_a_store_fails_and_names_the_home(capsys, tmp_path):
+def test_beast_without_a_store_fails_and_names_the_home(capsys, tmp_path, monkeypatch):
+    monkeypatch.setattr(schedule, "windows", lambda: False)  # whatever tasks this PC has
     code = cli.main(["health", "--json"], env={"MARKETDATA_HOME": str(tmp_path), "MARKETDATA_CREDENTIALS": str(tmp_path / "x.env"), **SECRETS})
     r = parse(capsys.readouterr().out, "marketdata", "beast", False)
     assert code == 1 and r.paths == (str(tmp_path),) and {c.name: c.status for c in r.checks} == {"credentials": Level.OK, "store fresh": Level.FAILED}

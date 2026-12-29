@@ -463,6 +463,14 @@ def test_split_check_tells_raw_from_adjusted_prices():
     assert row["yahoo"] == "no data"
 
 
+def test_split_check_tells_a_small_bonus_from_adjusted_prices():
+    bonus = Action("TCS", "2026-12-08", "bonus", 1.2, None, "yahoo")  # 1:5
+    raw = frame([("TCS", "2026-12-07", 120, 120, 120, 120, 1), ("TCS", "2026-12-08", 101, 101, 101, 101, 1)])
+    smooth = frame([("TCS", "2026-12-07", 100, 100, 100, 100, 1), ("TCS", "2026-12-08", 101, 101, 101, 101, 1)])
+    [row] = split_check([bonus], {"nse_files": raw, "yahoo": smooth})
+    assert "unadjusted" in row["nse_files"] and "unadjusted" not in row["yahoo"]
+
+
 def test_split_check_combines_a_same_day_split_and_bonus_per_source():
     """split_check kept one ratio per stock and ex-date (the last action's), so NSE's AHCL split 5 and bonus 2 on 24 Apr 2026 were
     checked against 2 alone and its raw x10 jump read "adjusted". Each source's same-day splits and bonuses now multiply into one
