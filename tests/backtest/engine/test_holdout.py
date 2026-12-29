@@ -94,7 +94,7 @@ class HoldoutFile(unittest.TestCase):
         path = REPO / "backtest/holdout.json"
         before = path.read_bytes()
         data = json.loads(before)
-        self.assertIsNone(data["start"])
+        self.assertEqual(data["start"], "2024-12-11")  # pinned on the trading PC, committed so every checkout locks the same days
         self.assertEqual(sorted(data["strategies"]), SEEDED)
         h = Holdout(path)
         for name in SEEDED:
