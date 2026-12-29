@@ -251,6 +251,10 @@ class MarketData:
         if basis == "splits" and div.any():
             amount = df.amount.to_numpy(np.float64).copy()
             amount[div] *= self._factor(df.instrument_id.to_numpy(np.int64)[div], to_days(df.ex_date.to_numpy(str)[div]), "splits", cut)
+            known = self._shared.store.action_frame([i for i, _ in pairs], start, end, as_of=cut)  # the factor's own actions
+            ratio = known[known.kind != "dividend"].groupby(["instrument_id", "ex_date"]).ratio.prod()  # a ratio not measured yet counts 1
+            same_day = ratio.reindex(pd.MultiIndex.from_frame(df.loc[div, ["instrument_id", "ex_date"]])).fillna(1.0)
+            amount[div] /= same_day.to_numpy(np.float64)  # the ex-date's factor is already past them, the dividend is per share before them
             df = df.assign(amount=amount)
         return df[ACTION_COLS].sort_values(["symbol", "ex_date", "kind"], kind="stable").reset_index(drop=True)
 

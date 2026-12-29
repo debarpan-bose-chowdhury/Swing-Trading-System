@@ -93,9 +93,10 @@ class Instrument:
 
 @dataclass(frozen=True)
 class Action:
-    """A corporate action. A split or bonus ratio is new shares for each old one (a 1:5 split is 5.0); a dividend has an amount a share. A
-    demerger's ratio is the price before over the price after the business left (always above 1): the share count stays the same. A
-    source that only names a demerger leaves its ratio None, and the store measures it from the bars (services.actions.measured)."""
+    """A corporate action. A split or bonus ratio is new shares for each old one (a 1:5 split is 5.0); a dividend has an amount
+    for each share held before the ex-date, so before a split or bonus of that day. A demerger's ratio is the price before over
+    the price after the business left (always above 1): the share count stays the same. A source that only names a demerger
+    leaves its ratio None, and the store measures it from the bars (services.actions.measured)."""
 
     symbol: str
     ex_date: str

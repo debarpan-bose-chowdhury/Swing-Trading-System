@@ -1524,10 +1524,12 @@ def scan_bad_bars(ctx: Context) -> None:
       title="No unadjusted split or bonus in the adjusted prices",
       expected="no one-day close-to-close move at a split or bonus ratio (-50% +/-2, -66.7% +/-1.7, -80% +/-1, +100% +/-5)")
 def scan_split_steps(ctx: Context) -> None:
+    real = {("UNITECH", "2008-10-24"),  # the 2008 crash: 61.60 to 31.00 on 43 million shares, no split
+            ("BCG", "2025-07-14")}  # relisted after its suspension from 2024-12-30, reported in the news that week
     _, rows = _scan(ctx)
     bands = ((-0.52, -0.48), (-0.684, -0.65), (-0.81, -0.79), (0.95, 1.05))
     hits = [(r["Ticker"], r["Date"], round(float(r["Value"]), 3)) for r in rows
-            if r["Kind"] == "BIG_MOVE" and any(lo <= float(r["Value"]) <= hi for lo, hi in bands)]
+            if r["Kind"] == "BIG_MOVE" and (r["Ticker"], r["Date"]) not in real and any(lo <= float(r["Value"]) <= hi for lo, hi in bands)]
     check(not hits, f"check each against the news (a real crash or relisting can move that much): {len(hits)} move(s) at a split ratio, "
           f"e.g. {hits[:8]}", "store the missing split or bonus (marketdata add-action)")
 

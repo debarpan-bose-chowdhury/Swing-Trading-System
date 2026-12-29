@@ -437,3 +437,22 @@ def test_status_shows_a_run_still_writing_until_its_last_write_is_older_than_sta
     store.close()
     with MarketData.open(tmp_path, cfg) as md:
         assert md.status(ist(LAST, "20:40")).running == {}
+
+
+def test_a_dividend_on_a_split_or_bonus_ex_date_is_per_share_before_it(tmp_path):
+    """BPCL 2012-07-13: a dividend of 11 a share and a 1:1 bonus on one ex-date. In the shares after the bonus it is 5.5, and the
+    total-adjusted close steps by the same amount (S1-BT-106); a plain dividend and the raw basis are untouched."""
+    days, _ = hand_store(tmp_path)
+    store = Store.open(tmp_path, read_only=False)
+    with store.write(None, 2) as w:
+        w.upsert_actions([Action("HAND", "2024-01-03", "dividend", None, 11.0, "nse_site")], "2024-01-03")
+    store.close()
+    with MarketData.open(tmp_path, config()) as md:
+        acts = md.actions(["HAND"], basis="splits").query("kind == 'dividend'").set_index("ex_date").amount
+        assert acts.to_dict() == {"2024-01-02": 0.5, "2024-01-03": 5.5, "2024-01-05": 2.0}
+        f = md.frame_compat("HAND").set_index("Date")
+        k = f.AdjClose / f.Close
+        assert f.Close["2024-01-02"] * (1 - k["2024-01-02"] / k["2024-01-03"]) == pytest.approx(5.5)
+        assert md.actions(["HAND"]).query("kind == 'dividend'").amount.tolist() == [1.0, 11.0, 2.0]
+        early = md.actions(["HAND"], basis="splits", adjusted_as_of="2024-01-02").query("kind == 'dividend'")
+        assert early.amount.tolist() == [1.0, 11.0, 2.0]  # the split is not known on 01-02

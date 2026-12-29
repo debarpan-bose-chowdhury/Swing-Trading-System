@@ -23,8 +23,8 @@ against 305.70 on 24 Dec 2026), and storing it would make up a price; the stock 
 from NSE's file. Index bars are left as Yahoo gives them: an index has no splits, and its volume may be 0.
 
 Yahoo's dividends are on today's split-adjusted share basis; actions() turns each one back to the share basis of its own ex-date (the
-Action contract) by multiplying by every split after it (a split on the dividend's own ex-date is not applied: Yahoo's figure for
-that day is already on the new basis). Splits are read up to today for that, whatever end is asked.
+Action contract) by multiplying by every split on or after that day (Yahoo's figure is on the new basis on a split's own ex-date too:
+BPCL 2012-07-13, 11 declared and a 1:1 bonus, is 5.5 in the new shares). Splits are read up to today for that, whatever end is asked.
 """
 
 import logging
@@ -318,7 +318,7 @@ def _actions(symbol: str, d: pd.DataFrame, start: str, end: str) -> list[Action]
         if 0 < amount < np.inf and start <= day <= end:
             later = 1.0
             for ex, ratio in split_at:
-                later *= ratio if ex > day else 1.0  # strictly after: a split on the dividend's own ex-date is not applied
+                later *= ratio if ex >= day else 1.0  # its own ex-date's split too: the dividend is per share before it
             out.append(Action(symbol, day, "dividend", None, round(float(amount) * later, 6), NAME))
     return out
 
