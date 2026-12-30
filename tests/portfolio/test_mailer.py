@@ -60,6 +60,10 @@ class MailerTests(unittest.TestCase):
         self.assertIn(("login", "u"), log)
         self.assertEqual((port2, [e[0] for e in log2]), (587, ["tls"]))
 
+    def test_an_address_with_a_line_break_is_a_failed_send_not_a_failed_sync(self):
+        self.assertFalse(mailer.send({**MAIL, "sender": "a@example.invalid\nBcc: b@example.invalid"}, "s", "b", {}, smtp=FakeSMTP))
+        self.assertEqual(FakeSMTP.sent, [])
+
     def test_a_failed_send_returns_false_and_logs_only_the_error_type(self):
         with self.assertLogs("portfolio.mail", logging.WARNING) as logs:
             self.assertFalse(mailer.send(MAIL, "s", "b", {}, smtp=Broken))

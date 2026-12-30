@@ -64,7 +64,8 @@ def check_bars(
 
     previous holds the last stored row per symbol (BAR_COLS; None or empty when nothing is stored). Each kept row's close is compared
     with the close before it, the symbol's previous kept row in the batch or else its stored row, and a move above maxJumpWithoutAction
-    with no split, bonus or dividend on the row's date warns. Only a symbol's first row with nothing before it (a new listing's first
+    with no split, bonus or demerger on the row's date warns; a dividend is first taken off the close before it, so it excuses only the
+    fall it explains. Only a symbol's first row with nothing before it (a new listing's first
     bar) is not checked; a close that is not > 0 counts as nothing before it. A re-run of a day already stored is not checked against
     the stored row of that same date. A prev_close <= 0 is set to null in the kept rows. NON_TRADING_DAY is skipped when calendar is
     None."""
@@ -152,11 +153,17 @@ def _jumps(kept: pd.DataFrame, previous: pd.DataFrame | None, actions: Sequence[
     chain = chain.assign(before=before.where(before > 0))  # a close that is not > 0 (or null) counts as nothing before it
     chain = chain[chain.row >= 0]
     chain = chain.assign(move=chain.close / chain.before - 1.0)
-    excused = {(a.symbol, a.ex_date) for a in actions}
-    acted = pd.MultiIndex.from_frame(chain[["symbol", "date"]]).isin(list(excused)) if excused else np.zeros(len(chain), bool)
-    hit = chain[(chain.move.abs() > max_jump).to_numpy() & ~acted].sort_values("row")
+    key = pd.MultiIndex.from_frame(chain[["symbol", "date"]])
+    excused = {(a.symbol, a.ex_date) for a in actions if a.kind != "dividend"}
+    acted = key.isin(list(excused)) if excused else np.zeros(len(chain), bool)
+    left = chain.before
+    if paid := [(a.symbol, a.ex_date, a.amount) for a in actions if a.kind == "dividend"]:
+        amount = pd.DataFrame(paid, columns=["symbol", "date", "amount"]).groupby(["symbol", "date"]).amount.max()  # one a day; compare passes each source's
+        left = left - amount.reindex(key).fillna(0.0).to_numpy()
+        left = left.where(left > 0, chain.before)  # a dividend of the whole price explains nothing
+    hit = chain[((chain.close / left - 1.0).abs() > max_jump).to_numpy() & ~acted].sort_values("row")
     return [
-        Rejection(str(s), d, "JUMP", f"close {c:g} against {b:g} before it ({m:+.1%}) with no split, bonus or dividend", "warn")
+        Rejection(str(s), d, "JUMP", f"close {c:g} against {b:g} before it ({m:+.1%}) with no split, bonus or dividend that explains it", "warn")
         for s, d, c, b, m in zip(hit.symbol, hit.date, hit.close, hit.before, hit.move, strict=True)
     ]
 

@@ -5,6 +5,7 @@ import pytest
 
 from marketdata.config import load_config
 from marketdata.errors import NotPublished
+from marketdata.services import mailer
 from marketdata.services.backfill import run_backfill
 from marketdata.services.update import run_update
 from marketdata.storage.duckdb_store import Store
@@ -52,6 +53,12 @@ def setup(tmp_path, through="2026-12-11"):
     market = Market(ist(LAST))
     seed(store, market, through)
     return store, sources(market)
+
+
+def test_an_address_with_a_line_break_is_a_failed_send_not_a_failed_update():
+    outbox = Outbox()
+    assert mailer.send({**MAIL, "sender": "md@example.test\nBcc: b@example.test"}, "s", "b", {}, smtp=outbox) is False
+    assert outbox.subjects == []
 
 
 def test_current_then_current_sends_one_mail(tmp_path, cfg):

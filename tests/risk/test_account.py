@@ -163,6 +163,14 @@ def test_nested_percentages_are_refused_by_path():
         "volatilityCap.targetPct: must be a fraction in (0, 1], e.g. 0.10 for 10%, or null"])
 
 
+def test_a_participation_or_list_age_no_one_means_is_refused():
+    doc = body()
+    doc["liquidity"]["maxParticipationPct"].update(LargeCap=0.25, MidCap=1)  # 1 typed for 1%
+    doc["surveillance"]["maxListAgeDays"] = 31
+    assert sorted(refused(doc)) == ["liquidity.maxParticipationPct.MidCap: must be at most 0.25 (a fraction: 0.01 is 1%)",
+                                    "surveillance.maxListAgeDays: must be <= 30"]
+
+
 def test_buckets_must_be_exactly_the_three():
     doc = body(nameCapPct={"LargeCap": 0.1, "MidCap": 0.08})
     doc["liquidity"]["maxParticipationPct"]["MicroCap"] = 0.001

@@ -20,6 +20,7 @@ The strategy block: {"name": a strategy folder in STRATEGY_HOME, "settings": a s
 import copy
 import hashlib
 import json
+import math
 import os
 import re
 from dataclasses import dataclass, replace
@@ -28,6 +29,7 @@ from pathlib import Path
 
 from backtest.files import read_json, read_json_inside, safe_path
 from evaluator import api as evaluator
+from marketdata.api import live_bucket_names
 from portfolio.api import cost_model
 from portfolio.core.charges import check_costs
 from risk.core.account import Account, AccountError, parse_account
@@ -50,14 +52,20 @@ RUN_SECTIONS = tuple(s for s in SECTIONS if s != "prep")
 
 def _is_date(v) -> bool:
     try:
-        date.fromisoformat(str(v))
-        return True
+        return date.fromisoformat(str(v)).isoformat() == v  # YYYY-MM-DD text alone, as the store's days compare
     except ValueError:
         return False
 
 
+def _is_regex(v) -> bool:
+    try:
+        return isinstance(v, str) and bool(re.compile(v))
+    except re.error:
+        return False
+
+
 def _num(v, lo: float = 0, hi: float | None = None) -> bool:
-    return isinstance(v, (int, float)) and not isinstance(v, bool) and v >= lo and (hi is None or v <= hi)
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v >= lo and (hi is None or v <= hi)
 
 
 def _int(v, lo: int) -> bool:
@@ -159,7 +167,7 @@ def _fill(cfg: dict) -> None:
 
 def _drawdown_restart(cfg: dict) -> None:
     ar = cfg.get("drawdownRestart", {"enabled": False, "afterSessions": 1})
-    if not (isinstance(ar["enabled"], bool) and isinstance(ar["afterSessions"], int) and ar["afterSessions"] >= 1):
+    if not (isinstance(ar["enabled"], bool) and _int(ar["afterSessions"], 1)):
         raise ValueError("drawdownRestart: enabled true/false and afterSessions an integer of 1 or more")
 
 
@@ -178,6 +186,8 @@ def _stress(cfg: dict) -> None:
 def _surv(cfg: dict) -> None:
     sv = cfg["surv"]
     values = [*sv["circuit"].values(), *sv["thin"].values()]
+    if not isinstance(sv["proxy"], bool):
+        raise ValueError(f"surv.proxy: true or false, got {sv['proxy']!r}")
     if sv["proxy"] and not all(_num(v) and v > 0 for v in values):
         raise ValueError("surv.proxy is on but a threshold is unset (null): fill circuit and thin from `python -m backtest.surv_proxy --calibrate`")
     if not all(v is None or _num(v) for v in values):
@@ -199,18 +209,15 @@ def _universe(cfg: dict) -> None:
     un = cfg["universe"]
     if not (
         un["mode"] in ("today", "pit")
-        and isinstance(un["rankWindow"], int)
-        and un["rankWindow"] >= 20
-        and isinstance(un["rankMinObs"], int)
-        and 1 <= un["rankMinObs"] <= un["rankWindow"]
-        and isinstance(un["scopeTop"], int)
-        and un["scopeTop"] >= 1
-        and isinstance(un["excludePattern"], str)
-        and isinstance(un.get("groups"), list) and un["groups"] and all(isinstance(g, str) and g for g in un["groups"])
+        and _int(un["rankWindow"], 20)
+        and _int(un["rankMinObs"], 1) and un["rankMinObs"] <= un["rankWindow"]
+        and _int(un["scopeTop"], 1)
+        and _is_regex(un["excludePattern"])
+        and isinstance(un.get("groups"), list) and un["groups"] and all(g in live_bucket_names() for g in un["groups"])
         and len(set(un["groups"])) == len(un["groups"])
     ):
         raise ValueError("universe: mode today/pit, rankWindow >= 20, 1 <= rankMinObs <= rankWindow, scopeTop >= 1, excludePattern a regex, "
-                         "groups the size groups (LargeCap, MidCap, SmallCap), each once")
+                         f"groups the size groups ({', '.join(live_bucket_names())}), each once")
 
 
 MAX_WORKERS = 8  # the largest compute.workers and --workers
@@ -218,7 +225,7 @@ MAX_WORKERS = 8  # the largest compute.workers and --workers
 
 def _compute(cfg: dict) -> None:
     c = cfg["compute"]
-    if not (isinstance(c["workers"], int) and 1 <= c["workers"] <= MAX_WORKERS):
+    if not (_int(c["workers"], 1) and c["workers"] <= MAX_WORKERS):
         raise ValueError(f"compute: workers an integer from 1 to {MAX_WORKERS}")
 
 

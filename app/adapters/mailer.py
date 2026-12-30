@@ -20,10 +20,10 @@ def send(cfg: dict, subject: str, body: str, log: logging.Logger) -> bool:
     if mail["smtpHost"].startswith("<") or mail["sender"].startswith("<") or not recipients:
         log.warning("Mail not configured; digest not sent:\n%s\n%s", subject, body)
         return False
-    msg = EmailMessage()
-    msg["Subject"], msg["From"], msg["To"] = subject, mail["sender"], ", ".join(recipients)
-    msg.set_content(body)
     try:
+        msg = EmailMessage()
+        msg["Subject"], msg["From"], msg["To"] = subject, mail["sender"], ", ".join(recipients)  # a line break raises
+        msg.set_content(body)
         with smtplib.SMTP(mail["smtpHost"], mail["smtpPort"], timeout=30) as smtp:
             smtp.starttls(context=_tls_context())
             if os.environ.get("SMTP_USER"):

@@ -125,6 +125,12 @@ class MailerTests(InTempDir):
         server.login.assert_called_once_with(user, secret)
         self.assertEqual(server.send_message.call_args.args[0]["Subject"], "subj")
 
+    def test_an_address_with_a_line_break_is_a_failed_send_not_a_failed_stage(self):
+        self.cfg["mail"]["sender"] = "a@example.com\nBcc: b@example.com"
+        with patch("app.adapters.mailer.smtplib.SMTP") as smtp:
+            self.assertFalse(mailer.send(self.cfg, "s", "b", LOG))
+        smtp.assert_not_called()
+
     def test_send_failure_is_swallowed(self):
         with patch("app.adapters.mailer.smtplib.SMTP", side_effect=smtplib.SMTPException("down")):
             self.assertFalse(mailer.send(self.cfg, "s", "b", LOG))

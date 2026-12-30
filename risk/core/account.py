@@ -14,6 +14,8 @@ from typing import Any, Literal
 SCHEMA_VERSION = 1
 TRADING_STATES = ("active", "sellsOnly", "halted")
 BUCKETS = ("LargeCap", "MidCap", "SmallCap")
+MOST_PARTICIPATION = 0.25  # of a day's traded value: 1 typed for 1% would lift the limit
+MOST_LIST_AGE_DAYS = 30
 EXIT_LISTS = ("GSM", "T2T")
 PRICE_BANDS_PCT = (2, 5, 10, 20)
 MAX_LEVELS = 6
@@ -349,6 +351,9 @@ class _Checker:
         liq = self.obj(doc["liquidity"], "liquidity", ("advDays", "maxParticipationPct")) if "liquidity" in doc else None
         adv_days = self.whole(liq, "advDays", "liquidity", 1) if liq else None
         participation = self.buckets(liq["maxParticipationPct"], "liquidity.maxParticipationPct") if liq and "maxParticipationPct" in liq else None
+        for bucket, share in (participation or {}).items():
+            if share > MOST_PARTICIPATION:
+                self.bad(f"liquidity.maxParticipationPct.{bucket}", f"must be at most {MOST_PARTICIPATION} (a fraction: 0.01 is 1%)")
         surv = self.surveillance(doc["surveillance"]) if "surveillance" in doc else None
         do_not_trade = self.symbols(doc["doNotTrade"], "doNotTrade") if "doNotTrade" in doc else None
         if self.problems:
@@ -507,6 +512,8 @@ class _Checker:
         if "exitOn" in obj:
             exit_on = self.symbols(obj["exitOn"], _join(path, "exitOn"), allowed=EXIT_LISTS)
         age = self.whole(obj, "maxListAgeDays", path, 0)
+        if age is not None and age > MOST_LIST_AGE_DAYS:
+            self.bad(_join(path, "maxListAgeDays"), f"must be <= {MOST_LIST_AGE_DAYS}")
         if band is None or exit_on is None or age is None:
             return None
         return float(band), exit_on, age
