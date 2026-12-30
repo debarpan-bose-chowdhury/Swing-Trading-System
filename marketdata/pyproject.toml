@@ -15,7 +15,7 @@ dev = ["pytest", "pytest-cov"]
 [tool.uv]
 # Same duckdb, numpy, pandas, pyarrow and yfinance as the root uv.lock, so the module runs here as it does in the app and backtest envs that import it.
 # duckdb above all: this env writes the store and those envs read it, so both sides must agree on the file format.
-constraint-dependencies = ["duckdb==2.0.1", "numpy==2.5.3", "pandas==3.0.6", "pyarrow==25.0.1", "yfinance==1.7.0"]
+constraint-dependencies = ["duckdb==2.0.1", "numpy==2.5.3", "pandas==3.0.6", "pyarrow==26.0.1", "yfinance==1.7.0"]
 
 [tool.pytest.ini_options]
 testpaths = ["../tests/marketdata"]
