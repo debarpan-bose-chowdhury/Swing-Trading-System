@@ -2,6 +2,7 @@
 command did what it says, 1 when it refused (the message names the problem). Nothing here writes a file."""
 
 import argparse
+import functools
 import json
 import os
 import sys
@@ -12,7 +13,8 @@ OK, FAILED = 0, 1
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="python -m evaluator", description="The Evaluator: figures, tax estimate and verdict")
-    sub = p.add_subparsers(dest="command", required=True)
+    exact = functools.partial(argparse.ArgumentParser, allow_abbrev=False)  # a cut or misspelt option is refused, never guessed
+    sub = p.add_subparsers(dest="command", required=True, parser_class=exact)
     sub.add_parser("check", help="load and check the settings (evaluator/config.json and EVALUATOR_CONFIG) and print them")
     h = sub.add_parser("health", help="this layer's health for python -m health (evaluator.health): no network, no writes")
     h.add_argument("--json", action="store_true", help="the health contract's JSON report")

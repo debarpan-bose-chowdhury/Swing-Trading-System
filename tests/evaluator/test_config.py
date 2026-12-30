@@ -70,6 +70,9 @@ def test_a_key_named_twice_or_bad_json_is_refused(tmp_path):
     p.write_text('{"pass": {}, "pass": {}}', encoding="utf-8")
     with pytest.raises(ValueError, match="named twice"):
         api.settings({"EVALUATOR_CONFIG": str(p)})
-    p.write_text("{", encoding="utf-8")
-    with pytest.raises(ValueError, match="not valid JSON"):
-        api.settings({"EVALUATOR_CONFIG": str(p)})
+    for raw, said in ((b"{", "not valid JSON"), (b"[" * 100_000, "nested too deeply"), (b'{"_comment": "\x96"}', "not UTF-8 text")):
+        p.write_bytes(raw)
+        with pytest.raises(ValueError, match=f"e.json: .*{said}"):
+            api.settings({"EVALUATOR_CONFIG": str(p)})
+    p.write_bytes(b"\xef\xbb\xbf{}")  # Notepad's byte order mark
+    api.settings({"EVALUATOR_CONFIG": str(p)})

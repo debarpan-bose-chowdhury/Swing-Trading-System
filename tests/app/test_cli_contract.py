@@ -42,6 +42,7 @@ def test_an_unknown_flag_exits_1_and_writes_nothing(module, world):
 
 
 @pytest.mark.parametrize(("module", "flag"), [("app.services.run", "--chek"), ("app.services.surveillance", "--chek"),
+                                                ("app.services.run", "--forc"), ("app.services.run", "--chec"),
                                                 ("app.services.evaluate", "--check=yes")])
 def test_a_mistyped_check_runs_nothing(module, flag, world, monkeypatch):
     """A mistyped --check used to run the live stage (network, lock, writes); now it is a usage error before any socket exists."""

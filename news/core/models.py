@@ -17,7 +17,11 @@ class Claim:
     k: float
 
     def __post_init__(self):
-        if not self.symbol or date.fromisoformat(self.day).isoformat() != self.day or not 0 < self.k < float("inf"):
+        try:
+            iso = date.fromisoformat(self.day).isoformat() == self.day
+        except ValueError:
+            iso = False
+        if not self.symbol or not iso or not 0 < self.k < float("inf"):
             raise ValueError(f"a claim needs a symbol, an ISO day and a move above 0: {self}")
 
 

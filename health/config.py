@@ -28,9 +28,11 @@ class Config:
 def load(path: Path = DEFAULT) -> Config:
     """The config at path, checked."""
     try:
-        doc = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=lambda pairs: _no_duplicates(pairs, path))
+        doc = json.loads(path.read_bytes(), object_pairs_hook=lambda pairs: _no_duplicates(pairs, path))
     except OSError as e:
         raise Refused(f"{path}: cannot be read ({e.strerror or e})") from None
+    except RecursionError:
+        raise Refused(f"{path}: not valid JSON (nested too deeply)") from None
     except ValueError as e:
         raise Refused(f"{path}: {e}") from None
     return parse(doc, str(path))

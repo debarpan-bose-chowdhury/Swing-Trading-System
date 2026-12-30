@@ -162,6 +162,20 @@ def test_a_move_names_its_part_and_needs_a_close(tmp_path):
         inputs.read_moves(bad, Book("live"), lambda t, d: None, {}, TODAY)
 
 
+def test_the_same_move_twice_is_refused_even_when_booked(tmp_path):
+    p = write(tmp_path, "m.csv", "date,ticker,qty,to\n2026-09-21,AAA,4,own\n2026-09-21,AAA,4,own\n")
+    key = inputs._key("MOVE", {"date": "2026-09-21", "ticker": "AAA", "qty": "4", "to": "own"}, inputs.MOVE_COLS)
+    booked = {key: Event(inputs.PORTFOLIO, "strategy", TODAY, "Move", key, {"ticker": "AAA", "qty": 4, "to": "own"}, "MANUAL")}
+    with pytest.raises(ValueError, match="row 3: the same row twice"):
+        inputs.read_moves(p, Book("live"), lambda t, d: 100.0, booked, TODAY)
+
+
+def test_a_column_given_twice_is_refused(tmp_path):
+    p = write(tmp_path, "s.csv", "ticker,qty,qty,entry_date,entry_price\nAAA,10,99,2025-06-02,100\n")
+    with pytest.raises(ValueError, match=r"column\(s\) \['qty'\] given twice"):
+        inputs.read_seed(p)
+
+
 def test_a_correction_row_once_per_sale(tmp_path):
     p = write(tmp_path, "c.csv", "trade_id,exit_price,exit_date\nS-1#1,100,2026-09-21\n")
     earlier = Event(inputs.PORTFOLIO, "strategy", "2026-09-20", "Correct", "COR-earlier", {"target": "S-1"}, "MANUAL")

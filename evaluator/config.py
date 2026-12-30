@@ -24,9 +24,13 @@ def _read(path: Path) -> dict:
         return dict(pairs)
 
     try:
-        doc = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=no_twins)
+        doc = json.loads(path.read_bytes(), object_pairs_hook=no_twins)  # bytes: json reads a byte order mark (Notepad's) too
     except json.JSONDecodeError as e:
         raise ValueError(f"{path}: not valid JSON ({e})") from None
+    except RecursionError:
+        raise ValueError(f"{path}: not valid JSON (nested too deeply)") from None
+    except UnicodeDecodeError as e:
+        raise ValueError(f"{path}: not UTF-8 text ({e.reason})") from None
     if not isinstance(doc, dict):
         raise ValueError(f"{path}: a JSON object expected")
     return doc

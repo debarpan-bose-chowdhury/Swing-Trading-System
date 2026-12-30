@@ -4,6 +4,7 @@ when it refused (the message names the problem). Nothing here places an order or
 from __future__ import annotations
 
 import argparse
+import functools
 import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -19,7 +20,8 @@ OK, FAILED = 0, 1
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="python -m strategy_sdk", description="Strategies in STRATEGY_HOME")
-    sub = p.add_subparsers(dest="command", required=True)
+    exact = functools.partial(argparse.ArgumentParser, allow_abbrev=False)  # a cut or misspelt option is refused, never guessed
+    sub = p.add_subparsers(dest="command", required=True, parser_class=exact)
     sub.add_parser("list", help="every strategy folder: name, version, fingerprint, or why it does not load")
     check = sub.add_parser("check", help="load one strategy and check its sections and settings")
     check.add_argument("name")

@@ -27,7 +27,7 @@ MAX_SLIPPAGE_BPS = 1000  # 10% a side: a stress test may set tens of times today
 def check_costs(c: object, where: str, groups: Iterable[str] | None = None) -> None:
     """The cost model (costs.json's costs block, after any overlay): every rate and brokerage key present as a finite number of 0 or more,
     each rate (a key ending in Pct, and brokerage.pct) a fraction below 1 (100%) and, on a trade's value, at most HIGHEST, brokerage.minInr
-    at most flatInr, slippageBpsPerSide an object of numbers from 0 to MAX_SLIPPAGE_BPS with one for each size group in groups (when given),
+    at most flatInr, slippageBpsPerSide an object of numbers from 0 to MAX_SLIPPAGE_BPS with one for each size group in groups and no other (when given),
     asOf an ISO date, nothing else. ValueError naming `where` and every faulty key, so
     a bad rate stops the run instead of feeding sizing, simulated fills and the risk review."""
     if not isinstance(c, Mapping):
@@ -61,15 +61,16 @@ def check_costs(c: object, where: str, groups: Iterable[str] | None = None) -> N
     else:
         for k, v in sl.items():
             number(f"slippageBpsPerSide.{k}", v)
+        bad += [f"slippageBpsPerSide.{k}: no such size group" for k in sl if groups and k not in groups]
         bad += [f"slippageBpsPerSide.{g} missing (bps for every size group)" for g in (groups or ()) if g not in sl]
-    if "asOf" in c and not _iso_date(c["asOf"]):
+    if "asOf" in c and not iso_date(c["asOf"]):
         bad.append(f"asOf={c['asOf']!r} (a date as text, YYYY-MM-DD)")
     bad += [f"{k}: unknown key" for k in c if k not in (*RATES, "brokerage", "slippageBpsPerSide", "asOf")]
     if bad:
         raise ValueError(f"{where}: " + "; ".join(bad))
 
 
-def _iso_date(text: object) -> bool:
+def iso_date(text: object) -> bool:
     try:
         return isinstance(text, str) and date.fromisoformat(text).isoformat() == text
     except ValueError:

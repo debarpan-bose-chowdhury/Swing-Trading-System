@@ -51,5 +51,10 @@ def test_a_duplicate_key_or_a_missing_file_is_refused(tmp_path):
     path.write_text('{"layers": [], "layers": []}', encoding="utf-8")
     with pytest.raises(Refused, match="duplicate key 'layers'"):
         config.load(path)
+    path.write_text("[" * 100_000, encoding="utf-8")
+    with pytest.raises(Refused, match="config.json: not valid JSON .nested too deeply"):
+        config.load(path)
+    path.write_bytes(b"\xef\xbb\xbf" + config.DEFAULT.read_bytes())  # Notepad's byte order mark
+    assert config.load(path) == config.load(config.DEFAULT)
     with pytest.raises(Refused, match="cannot be read"):
         config.load(tmp_path / "none.json")

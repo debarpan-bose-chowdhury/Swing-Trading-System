@@ -4,17 +4,20 @@ load_config refuses a key the packaged file doesn't have (a typo would otherwise
 sources.contractBars (OPTIONAL_SOURCES: futures and options, not fetched unless an overlay names their sources), and inside a block whose
 default is null (indexAliases, underlyingAliases, symbolMap, nseFiles.tapeRules, paths.home), which the overlay gives whole;
 underlyingAliases must then map names to names, indexAliases names to lists of names, and symbolMap and nseFiles.symbolChangeCopy
-must be null or a path. Every source a sources.<dataset>.order names must be one of
-SOURCE_NAMES (but in an OPTIONAL_SOURCES block, which names a source the caller registers). Secrets are never in config: SmartAPI
+must be null or a path. Every source a sources.<dataset>.order names must be one that serves that data set (SERVES; but in an
+OPTIONAL_SOURCES block, which names a source the caller registers), and every number must lie where it can be meant (_BOUNDS, _check_limits).
+Secrets are never in config: SmartAPI
 reads ANGEL_* and the mailer SMTP_USER / SMTP_PASSWORD from the environment, filled in from the credentials file (load_env).
 """
 
 import logging
+import math
 import os
+import re
 import sys
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
-from datetime import date, datetime, time
+from datetime import date, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -34,6 +37,17 @@ CREDENTIALS_FILE = Path(__file__).with_name("credentials.env")  # git-ignored; c
 SECRET_NAMES = (*CREDENTIALS, "SMTP_USER", "SMTP_PASSWORD")
 FREE_KEYS = {"_comment"}  # allowed anywhere in an overlay
 SOURCE_NAMES = ("nse_files", "nse_site", "smartapi", "yahoo", "niftyindices")
+SERVES = {  # data set -> the sources that have it (test_config_values keeps it equal to what the providers implement)
+    "dailyBars": ("nse_files", "yahoo", "smartapi"),
+    "indexBars": ("nse_files", "yahoo", "smartapi"),
+    "corporateActions": ("nse_site", "nse_files", "yahoo"),
+    "instruments": ("nse_site", "nse_files", "smartapi"),
+    "marketCaps": ("nse_site",),
+    "holidays": ("nse_site",),
+    "surveillance": ("nse_site",),
+    "symbolChanges": ("nse_files",),
+    "totalReturn": ("niftyindices",),
+}
 OPTIONAL_SOURCES = ("contractMaster", "contractBars")  # data sets config.json leaves out (none fetched); an overlay may add their blocks
 UNDERLYING_ALIASES = {"NIFTY": "NIFTY 50", "BANKNIFTY": "NIFTY BANK"}  # NSE F&O name -> the stored index (config underlyingAliases: null)
 
@@ -44,9 +58,11 @@ _KINDS = {dict: "a block", list: "a list", str: "text", bool: "true or false"}
 
 
 def _same_kind(default: object, value: object) -> bool:
-    """Whether value may stand for the packaged default: null either way, the same JSON type, or any two numbers."""
+    """Whether value may stand for the packaged default: null for a default that is no block or list, the same JSON type, or any two numbers."""
     number = lambda x: isinstance(x, (int, float)) and not isinstance(x, bool)
-    return default is None or value is None or type(default) is type(value) or (number(default) and number(value))
+    if value is None:
+        return not isinstance(default, (dict, list))
+    return default is None or type(default) is type(value) or (number(default) and number(value))
 
 
 def _overlay(base: dict, extra: dict, where: str) -> dict:
@@ -82,16 +98,13 @@ def load_config(path: Path | None = None, env: Mapping[str, str] | None = None) 
     extra = path if path is not None else env.get("MARKETDATA_CONFIG")
     if extra:
         overlay = read_json(Path(extra))
+        if not isinstance(overlay, dict):
+            raise ValueError(f"{extra}: must hold an object of settings, got a {type(overlay).__name__}")
         try:
             cfg = _overlay(cfg, overlay, "")
         except ValueError as e:
             raise ValueError(f"{extra}: {e}") from None
-    for key, value, parse, form in (("historyStart", cfg["historyStart"], date.fromisoformat, "an ISO date YYYY-MM-DD"),
-                                    ("session.finalAfterIST", cfg["session"]["finalAfterIST"], time.fromisoformat, "a time HH:MM")):
-        try:
-            parse(value)
-        except (TypeError, ValueError):
-            raise ValueError(f"{extra or PACKAGED}: {key}: must be {form}, got {value!r}") from None
+    _check_values(cfg, extra or PACKAGED)
     _check_orders(cfg, extra or PACKAGED)
     _check_aliases(cfg.get("underlyingAliases"))
     _check_index_aliases(cfg.get("indexAliases"))
@@ -106,16 +119,95 @@ def _names(*xs: object) -> bool:
     return all(isinstance(x, str) and x for x in xs)
 
 
+def _is_date(v: object) -> bool:
+    try:
+        return date.fromisoformat(str(v)).isoformat() == v  # YYYY-MM-DD text alone, as the store's days compare
+    except ValueError:
+        return False
+
+
+def _whole(v: object, low: float, high: float = math.inf) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool) and low <= v <= high
+
+
+def _real(v: object, low: float, high: float = math.inf) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and low <= v <= high
+
+
+# block -> key -> (whole number only, lowest, highest); each of these is a number the packaged file sets
+_BOUNDS = {
+    "lock": {"readerWaitSeconds": (False, 0, 3600)},
+    "breaker": {"tripAfter": (True, 1, math.inf)},
+    "quality": {"minStocksPerDay": (True, 1, math.inf), "maxJumpWithoutAction": (False, 0.01, 1), "rejectShareRollback": (False, 0, 1),
+                "maxFailuresInRow": (True, 1, math.inf), "dormantAfterSessions": (True, 1, math.inf)},
+    "sampleCheck": {"stocks": (True, 0, math.inf), "priceTol": (False, 0, 0.5), "volumeTol": (False, 0, 1)},
+}
+
+
+def _check_values(cfg: dict, where: object) -> None:
+    """Dates, times, numbers, names and mail of cfg, each where it can be meant; ValueError naming the file and the key."""
+    def bad(key: str, form: str, value: object) -> ValueError:
+        return ValueError(f"{where}: {key}: must be {form}, got {value!r}")
+
+    if not _is_date(cfg["historyStart"]):
+        raise bad("historyStart", "an ISO date YYYY-MM-DD", cfg["historyStart"])
+    final = cfg["session"]["finalAfterIST"]
+    if not (isinstance(final, str) and re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", final)):
+        raise bad("session.finalAfterIST", "a time HH:MM", final)
+    hours = cfg["lock"]["staleAfterHours"]
+    if not (_real(hours, 0) and hours > 0):
+        raise bad("lock.staleAfterHours", "a number of hours above 0", hours)
+    for block, keys in _BOUNDS.items():
+        for key, (whole, low, high) in keys.items():
+            if not (_whole if whole else _real)(cfg[block][key], low, high):
+                span = f"from {low:g} to {high:g}" if math.isfinite(high) else f"of {low:g} or more"
+                raise bad(f"{block}.{key}", f"a {'whole ' if whole else ''}number {span}", cfg[block][key])
+    for source, block in cfg["limits"].items():
+        _check_limits(block, lambda key, form, at=f"limits.{source}", b=block: bad(f"{at}.{key}", form, b.get(key)))
+    for key in ("indices", "tri"):
+        if not cfg[key] or not _names(*cfg[key]) or len(set(cfg[key])) != len(cfg[key]):
+            raise bad(key, "a list of index names, each once", cfg[key])
+    dirs = cfg["nseFiles"]["localDirs"]
+    if not _names(*dirs):
+        raise bad("nseFiles.localDirs", "a list of folders", dirs)
+    if (folder := cfg["paths"]["home"]) is not None and not _names(folder):
+        raise bad("paths.home", "null or a folder", folder)
+    if not _whole(cfg["mail"]["smtpPort"], 1, 65535):
+        raise bad("mail.smtpPort", "a port number, 1 to 65535", cfg["mail"]["smtpPort"])
+    if not all(_names(r) and "@" in r for r in cfg["mail"]["recipients"]):
+        raise bad("mail.recipients", "a list of addresses", cfg["mail"]["recipients"])
+
+
+def _check_limits(block: dict, bad: Callable[[str, str], ValueError]) -> None:
+    """One source's limits: each number one its token bucket can keep."""
+    rate = block["callsPerSecond"]
+    if not (_real(rate, 0) and rate > 0):
+        raise bad("callsPerSecond", "a number above 0")
+    if block["minGapSeconds"] is not None and not _real(block["minGapSeconds"], 0):
+        raise bad("minGapSeconds", "a number of seconds of 0 or more")
+    if not _whole(block["symbolsPerCall"], 1):
+        raise bad("symbolsPerCall", "a whole number of 1 or more")
+    if block["hourlyBudget"] is not None and not _whole(block["hourlyBudget"], 1):
+        raise bad("hourlyBudget", "null (no budget) or a whole number of 1 or more")
+    if not _is_date(block["historyStart"]):
+        raise bad("historyStart", "an ISO date YYYY-MM-DD")
+
+
 def _check_orders(cfg: dict, where: object) -> None:
-    """Every order entry of a data set build_sources serves names one of its sources (SOURCE_NAMES); else ValueError naming the
-    file, so a typo (nse_file) is refused instead of dropped from the order. The OPTIONAL_SOURCES data sets are left open: no
+    """Every data set build_sources serves has an order of one source or more, each once and each one that has that data (SERVES);
+    else ValueError naming the file, so a typo (nse_file) is refused instead of dropped from the order. The OPTIONAL_SOURCES data sets are left open: no
     built-in source serves them yet, so their order names a source the caller registers itself."""
     for dataset, block in cfg["sources"].items():
         if dataset in OPTIONAL_SOURCES:
             continue
-        for name in block["order"]:
+        at, order = f"{where}: sources.{dataset}.order", block["order"]
+        for name in order:
             if name not in SOURCE_NAMES:
-                raise ValueError(f"{where}: sources.{dataset}.order: unknown source {name!r} (known: {', '.join(SOURCE_NAMES)})")
+                raise ValueError(f"{at}: unknown source {name!r} (known: {', '.join(SOURCE_NAMES)})")
+            if name not in SERVES[dataset]:
+                raise ValueError(f"{at}: {name} has no {dataset} (these do: {', '.join(SERVES[dataset])})")
+        if not order or len(set(order)) != len(order):
+            raise ValueError(f"{at}: must name one source or more, each once, got {order!r}")
 
 
 def _check_aliases(block: object) -> None:

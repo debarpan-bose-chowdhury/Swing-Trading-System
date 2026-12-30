@@ -89,6 +89,19 @@ def test_the_seed_and_cash_flow_files_are_in_the_home_by_default(tmp_path):
         ({"home": 7}, "config home must be null or a folder, got 7"),
         ({"broker": {"minCallGapSeconds": True}}, r"broker.minCallGapSeconds must be like 1.0"),
         ({"segmentCosts": {"FUT": {"txnPct": {"NFO": 1.5}}}}, r"segmentCosts.FUT.txnPct must give each exchange a fraction"),
+        ({"segmentCosts": {"FUT": {"sttSellPct": 0.05}}}, r"segmentCosts.FUT.sttSellPct must be a fraction from 0 to 0.01"),
+        ({"segmentCosts": {"asOf": "22-12-2026"}}, "segmentCosts.asOf must be a date"),
+        ({"syncAfter": "00:00"}, "syncAfter must not be before the market's close, 15:30"),
+        ({"ignoreSymbols": ["goldbees"]}, "ignoreSymbols must list symbols in capitals"),
+        ({"observedQtyFields": ["quantity", "quantity"]}, "observedQtyFields must name .* each once"),
+        ({"observedQtyFields": [""]}, "observedQtyFields must name"),
+        ({"mail": {"recipients": [5]}}, "mail.recipients must be a list of addresses"),
+        ({"broker": {"timeoutSeconds": float("inf")}}, "broker.timeoutSeconds must be like 15"),
+        ({"broker": {"minCallGapSeconds": float("nan")}}, "broker.minCallGapSeconds must be like 1.0"),
+        ({"broker": {"backoffSeconds": []}}, "broker.backoffSeconds must be like"),
+        ({"broker": {"maxRetries": 2.5}}, "broker.maxRetries must be a whole number from 1 to 10"),
+        ({"broker": {"loginAttempts": 100}}, "broker.loginAttempts must be a whole number from 1 to 5"),
+        ([], "over.json: must hold an object of settings, got a list"),
     ],
 )
 def test_each_config_rule_names_the_key_it_refuses(tmp_path, body, message):
@@ -103,10 +116,10 @@ def test_notes_in_an_overlay_are_kept_out_of_the_check(tmp_path):
 
 def test_segment_costs_are_checked_whole():
     for segments, message in (([], "segmentCosts must be a mapping of segments"),
-                              ({"FUT": {"txnPct": {"NFO": 0.1}, "brokerage": "flat", "extra": 1}}, r"segmentCosts.FUT: unknown key\(s\) extra"),
+                              ({"FUT": {"txnPct": {"NFO": 0.001}, "brokerage": "flat", "extra": 1}}, r"segmentCosts.FUT: unknown key\(s\) extra"),
                               ({"FUT": {"txnPct": {}, "brokerage": "flat"}}, "segmentCosts.FUT needs txnPct"),
-                              ({"FUT": {"txnPct": {"NFO": 0.1}, "brokerage": "per-lot"}}, "segmentCosts.FUT.brokerage must be equity or flat"),
-                              ({"FUT": {"txnPct": {"NFO": 0.1}, "brokerage": "flat", "sttSellPct": 2}}, r"segmentCosts.FUT.sttSellPct must be a fraction")):
+                              ({"FUT": {"txnPct": {"NFO": 0.001}, "brokerage": "per-lot"}}, "segmentCosts.FUT.brokerage must be equity or flat"),
+                              ({"FUT": {"txnPct": {"NFO": 0.001}, "brokerage": "flat", "sttSellPct": 2}}, r"segmentCosts.FUT.sttSellPct must be a fraction")):
         with pytest.raises(ValueError, match=message):
             config._check_segments(segments)
     config._check_segments({"_comment": "a note", "asOf": "2026-12-22", "DELIVERY": {"txnPct": {"BSE": 0.0}}})
