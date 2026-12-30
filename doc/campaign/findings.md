@@ -147,6 +147,10 @@ Angle: spoiled answers from the outside sources, records the layers keep, odd ca
 | S4-ASK-018, S4-SDK-019 | `rankMinObs` above `rankWindow` gave empty groups; a no-trade band of NaN was off without a word. |
 | S4-AGL-007 | The daily run looked back a fixed time for a stock's usual traded value, the backtest as far as it needs. The daily run does the same now. |
 
+The new code was run on NSE's real answers (stock list, holidays, market caps, and the corporate actions of 2007 to 2026): all read. It reads
+194 of 38,982 action texts otherwise than the old code, each a line with two dividends or more. The store held only the first of them
+(TCS on 17 January 2025: Rs 10 of Rs 76). Twelve of those texts ("Dividend - Final Rs 5 And Special Rs 2.50") were found by this check, not by a case.
+
 ## Checks with no finding
 
 - All 11 locks: every package comes from PyPI, every file has a hash, and `uv lock --check` passes for each.

@@ -46,6 +46,7 @@ LISTS = {
 }
 ROMAN = {"I": 1, "II": 2, "III": 3, "IV": 4, "V": 5, "VI": 6}
 _AMOUNT = re.compile(r"\b(?:rs|re|inr)\b\.?[\s\-:/]*((?:\d{1,3}(?:,\d{2,3})*,\d{3}|\d+)(?:\.\d+)?)", re.I)  # "Rs 1,100" too
+_DIVIDENDS = re.compile(r"dividend|(?:\band|[+&])\s*special", re.I)  # "Dividend - Final Rs 5 And Special Rs 2.50" names it once
 _BREAKDOWN = re.compile(r"\([^()]*dividend[^()]*\)", re.I)  # "Rs 15 (Interim Dividend Rs 5 And Special Dividend Rs 10)": the 15 again
 _BONUS = re.compile(r"(?:bonus|\bbon\b)\D{0,80}?(\d+)\s*:\s*(\d+)", re.I)  # bounded: a real subject is short; "Bon-1:1" until 2010
 # A split told without "from", as most were until 2018: "Fv Split Rs.10/- To Re.1/-", "Fv Splt Frm Rs 10 To Rs 2", "Fv Spl-Rs10tors2/Bon-1:1",
@@ -310,7 +311,7 @@ def parse_subject(subject: str, face_value: float | None) -> list[tuple[str, flo
         if "dividend" not in part.lower():
             continue
         told = _BREAKDOWN.sub(" ", part)
-        amounts = [a for clause in re.split("dividend", told, flags=re.I)[1:] if (a := _dividend(clause, face_value)) is not None]
+        amounts = [a for clause in _DIVIDENDS.split(told)[1:] if (a := _dividend(clause, face_value)) is not None]
         for amount in amounts or [_dividend(part, face_value)]:  # else the part's first amount, wherever it stands
             if amount is not None and 0 < amount < math.inf:
                 out.append(("dividend", amount))

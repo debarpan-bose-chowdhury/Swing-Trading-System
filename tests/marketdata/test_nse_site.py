@@ -358,6 +358,13 @@ def test_parse_subject_is_linear_on_long_subjects():
     ("Final Dividend Rs.5/- Special Dividend Rs.10/-", [5.0, 10.0]),
     ("Dividend Rs 15 (Interim Dividend Rs 5 And Special Dividend Rs 10)", [15.0]),  # the parts of the 15, not two more
     ("Interim And Special Dividend - Rs 5", [5.0]),
+    ("Interim Dividend - Rs 10 Per Share Special Dividend - Rs 66 Per Share", [10.0, 66.0]),  # TCS 17-Jan-2025, as the rest here from NSE
+    ("Final Dividend Rs.4.50 Per Share And Special Centenary Dividend Rs.5.50 Per Share", [4.5, 5.5]),
+    ("Dividend - Final Rs.5 Per Share And Special - Rs. 2.50 Per Share", [5.0, 2.5]),
+    ("Annual General Meeting/Dividend - Final Rs 25 + Special Rs 25 Per Share", [25.0, 25.0]),
+    ("Annual General Meeting And Dividend Rs.50/- Per Share (Special Dividend Rs.25/- Per Share And Final Dividend Rs.25/- Per Share)", [50.0]),
+    (" Dividend-Rs.8.50 Per Share (Including Special Dividend Of Rs.2/- Per Share).", [8.5]),
+    ("Dividend - Rs 35 Per Share & Special Dividend Of Rs 100 Per Share/ Special Dividend Of Rs 30", [35.0, 100.0, 30.0]),
     ("Rs 5 Dividend", [5.0]),
 ])
 def test_every_dividend_of_a_subject_is_read_whole(subject, want):
