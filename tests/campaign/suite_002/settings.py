@@ -193,12 +193,12 @@ except ValueError as e:
 
 rows("S2-BT", "backtest", _backtest, [
     ("window.start", "2020-02-30", "window", "a day that does not exist"),
-    ("window.start", 20200101, "window", "a number reads as a date but is no text the engine can compare", "high"),
-    ("window.start", "20200101", "window", "without dashes it sorts wrongly against the store's days", "high"),
+    ("window.start", 20200101, "window", "a number: the run stops later, on a comparison error that names no key", "low"),
+    ("window.start", "2020-1-1", "window", "a date without leading zeros"),
     ("window.start", None, OK, "null: from the first day"),
     ("window.start", DROP, "window", "a missing key"),
     ("window.end", "", "window", "an empty text"),
-    ("window", {"start": "2024-01-01", "end": "2020-01-01"}, "window", "a window that ends before it starts"),
+    ("universe.rankMinObs", True, "universe", "true is not 1: a rank from one day"),
     ("capital.inr", 0, "capital", "no money"),
     ("capital.inr", -100000, "capital", "negative money", "high"),
     ("capital.inr", 1, OK, "the smallest amount allowed"),
@@ -243,7 +243,7 @@ rows("S2-BT", "backtest", _backtest, [
     ("execution.volumeCapPct", {"LargeCap": 0}, "execution", "a cap of nothing: no order could fill"),
     ("execution.volumeCapPct", {"LargeCap": 101}, "execution", "more than the whole day's volume", "high"),
     ("execution.volumeCapPct", {}, "execution", "an empty object is neither on nor off"),
-    ("execution.slippage.k", {"LargeCap": INF}, "execution", "an endless slippage"),
+    ("execution.slippage", {"model": "sqrt", "k": {"LargeCap": INF, "MidCap": 10, "SmallCap": 10}}, "execution", "an endless slippage"),
     ("prep.bigMovePct", 40, "prep", "percent typed where a fraction belongs"),
     ("prep.dividendTolerance", NAN, "prep", "NaN: no difference is ever too large"),
     ("strategy.name", "../other", "strategy", "a path out of STRATEGY_HOME", "high"),
@@ -255,7 +255,8 @@ rows("S2-BT", "backtest", _backtest, [
     ("stress.campaign", [["2020-03-01", "2020-02-01"]], "stress.campaign", "a span that ends before it starts"),
     ("stress.campaign", [], "stress.campaign", "a named stress span without days"),
     ("stress.campaign", [["2020-02-01", "2020-02-01"]], OK, "one day is a span"),
-    ("surv.proxy", "off", "surv", "a word for false counts as true"),
+    ("surv", {"proxy": "off", "circuit": {"movePct": 0.05, "rangePct": 0.01, "window": 20, "minHits": 3}, "thin": {"window": 20, "minValueInr": 1000000}},
+     "surv", "the word off switches the proxy on once its limits are filled", "high"),
     ("costs", [], "costs", "a list for the cost changes"),
 ])
 
@@ -310,7 +311,7 @@ rows("S2-EN", "engine", _engine, [
     ("mail.smtpPort", "587", "smtpPort", "a number in quotes"),
     ("mail.recipients", "me@example.com", "recipients", "one address without its list"),
     ("mail.recipients", ["me"], "recipients", "no address"),
-    ("mail.recipients", ["me@example.com\nBcc: other@example.com"], "recipients", "a line break adds a hidden recipient", "high"),
+    ("mail.recipients", ["me@example.com\nBcc: other@example.com"], "recipients", "a line break: the mailer raises, so the stage fails after its work"),
     ("mail.password", "x", "mail.password", "a secret has no place in the committed file", "high"),
     ("mail", DROP, "mail", "a missing block"),
 ])

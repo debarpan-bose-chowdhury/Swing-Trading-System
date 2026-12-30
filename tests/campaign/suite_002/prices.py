@@ -94,7 +94,7 @@ ROWS = [
     Row("chaos", "A price of zero drops the row", "r = bad(bars([(D[0], 0)]))", [0, [["NON_POSITIVE", "reject"]]], "high"),
     Row("chaos", "The same stock and day twice drops both rows", "r = bad(bars([(D[0], 100), (D[0], 101)]))", [0, [["DUP_IN_BATCH", "reject"]] * 2]),
     Row("chaos", "A close above the day's high drops the row", "b = bars([(D[0], 100)]); b['high'] = 99.0; r = bad(b)", [0, [["OHLC", "reject"]]]),
-    Row("market", "A move of 30% with no action is kept with a warning; with one it is quiet", "b, p = bars([(D[1], 130)]), bars([(D[0], 100)]); r = [bad(b, p), bad(b, p, [act('dividend', D[1], 1.0)])]", [[1, [["JUMP", "warn"]]], [1, []]]),
+    Row("market", "A halving is quiet with its 1:2 split; a dividend of 1 rupee explains no halving", "b, p = bars([(D[1], 50)]), bars([(D[0], 100)]); r = [bad(b, p, a) for a in ([], [act('split', D[1], 2.0)], [act('dividend', D[1], 1.0)])]", [[1, [["JUMP", "warn"]]], [1, []], [1, [["JUMP", "warn"]]]]),
     Row("support", "A file of two stocks where three are the least is refused", "r = [x.rule for x in va.check_day(pd.concat([bars([(D[0], 1)], s) for s in 'AB']), RULES)]", ["SHORT_DAY"], "high"),
     Row("support", "Exactly 5% bad rows is kept, one more rolls back", "r = [va.too_many_rejects(n, 100, RULES) for n in (5, 6)]", [False, True]),
 ]
