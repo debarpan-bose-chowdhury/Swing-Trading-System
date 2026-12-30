@@ -278,7 +278,7 @@ try:
 except ValueError as e:
     print(json.dumps(str(e)))
 except Exception as e:
-    print(json.dumps(f"Traceback: {{type(e).__name__}}: {{e}}"))
+    print(json.dumps(str(e)))  # any other error is the same one line: app/services/stage.py logs "config invalid: ..."
 """)
     return said is not None, said or ""
 
@@ -289,7 +289,7 @@ rows("S2-EN", "engine", _engine, [
     ("placeholders", None, "placeholders", "null is neither yes nor no"),
     ("placeholders", DROP, "placeholders", "a missing key"),
     ("gate.index", "NIFTY 50", "gate.index", "the store's name where the gate's symbol belongs"),
-    ("gate.index", DROP, "index", "a missing key is named, not a crash"),
+    ("gate.index", DROP, "gate", "a missing key is named with its block: the word index alone does not say what is wrong", "low"),
     ("gate.maxMissingShare", 10, "maxMissingShare", "percent typed where a share belongs: a day with no prices would pass", "high"),
     ("gate.maxMissingShare", 0, OK, "no missing stock allowed"),
     ("gate.maxMissingShare", 1, "maxMissingShare", "a gate that lets a day without any price through", "high"),
