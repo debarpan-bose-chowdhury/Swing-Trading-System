@@ -61,6 +61,8 @@ def perf(r: pd.Series, rf: float, flows: list | None = None, days: int = DAYS) -
         return {}
     curve = (1 + r).cumprod()
     dd = curve / curve.cummax().clip(lower=1.0) - 1  # the start (1.0) is a peak too: a fall on the first day counts
+    if curve.min() < 0:  # below zero a fall is no fraction of the peak: no drawdown figure
+        dd = dd * np.nan
     total = float(curve.iloc[-1] - 1)
     cagr = (1 + total) ** (days / len(r)) - 1 if total > -1 else None
     if flows:
@@ -103,9 +105,10 @@ def regime_stats(df: pd.DataFrame, rf: float, days: int = DAYS) -> dict:
 
 def frames(actual: pd.DataFrame, shadow: pd.DataFrame) -> pd.DataFrame:
     """Daily returns of actual, shadow and the benchmark with the active regime, indexed by date. actual, shadow: the record's NAV
-    histories (date, twr_index, bench_close, active_regime; the shadow's may be empty)."""
+    histories (date, twr_index, bench_close, active_regime; the shadow's may be empty). The benchmark's return on the day after a
+    day it misses covers both."""
     a = actual.set_index("date")
-    df = pd.DataFrame({"actual": a.twr_index.pct_change(), "bench": a.bench_close.pct_change(fill_method=None), "regime": a.active_regime})
+    df = pd.DataFrame({"actual": a.twr_index.pct_change(), "bench": a.bench_close.dropna().pct_change(), "regime": a.active_regime})
     df["shadow"] = shadow.set_index("date").twr_index.pct_change() if len(shadow) else np.nan
     return df.iloc[1:]
 

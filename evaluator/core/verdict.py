@@ -53,8 +53,14 @@ def _max_drawdown(curve: pd.Series, days: int) -> float | None:
 
 def versus(curve: pd.Series, bench: pd.Series, schedule: list[dict], *, days: int, is_long: Callable[[str, str], bool]) -> dict:
     """{cagr, benchCagr, excess} of curve (indexed by ISO date) against a buy-and-hold of bench bought with curve's first value on its
-    first day and taxed when sold on its last; None for a figure that can't be computed (fewer than two values)."""
-    b = buy_and_hold_after_tax(bench, curve.index[0], curve.index[-1], schedule, capital=float(curve.iloc[0]), is_long=is_long)
+    first day and taxed when sold on its last; None for a figure that can't be computed (fewer than two values). A curve day the
+    benchmark misses takes its close before, so both sides are annualised over the same days; ValueError when it has no value from
+    the curve's first day to its last."""
+    first, last = curve.index[0], curve.index[-1]
+    if bench[(bench.index >= first) & (bench.index <= last)].empty:
+        raise ValueError(f"the benchmark has no value between {first} and {last}")
+    held = bench.reindex(bench.index.union(curve.index)).ffill().reindex(curve.index).dropna()
+    b = buy_and_hold_after_tax(held, first, last, schedule, capital=float(curve.iloc[0]), is_long=is_long)
     cs, cb = cagr(curve, days), cagr(b, days)
     return {"cagr": num(cs) if cs is not None else None, "benchCagr": num(cb) if cb is not None else None,
             "excess": num(cs - cb) if cs is not None and cb is not None else None}
@@ -70,7 +76,7 @@ def windows(post_tax: pd.Series, bench_curve: pd.Series, schedule: list[dict], y
     the CAGR, as the metrics. Columns: start, end (ISO dates), cagr, maxDrawdown (a negative fraction), benchCagr,
     excess (cagr - benchCagr), won (excess > 0). Values rounded to 6 decimals like the metrics; a figure that cannot be
     computed (a window with fewer than two values) is None and such a window is not won. Raises ValueError when the benchmark
-    has no value in a window (from buy_and_hold_after_tax).
+    has no value in a window (from versus).
     """
     curve, bench = date_series(post_tax), date_series(bench_curve)
     rows = []

@@ -10,7 +10,9 @@ given, hears every batch as HttpClient's would. A download that raises is a Sour
 swallows network errors (it logs "N Failed download" and answers an empty frame), so a download that logged a failed ticker and
 answered no rows is a SourceError too, and the router asks the next source; one that answered rows for some tickers keeps them. A
 symbol missing from the answer, or one Yahoo logs as not served (possibly delisted), is simply absent (the router treats it as
-missing). recorded_download reports each download to a CallRecord sink (build_sources passes it: the calls table, verify's requests).
+missing). Yahoo also logs that for a stock it does serve, when it fails for a moment, so actions() names the stocks it gave no prices
+for in unanswered: no action from one of those is no answer, not "it had none". recorded_download reports each
+download to a CallRecord sink (build_sources passes it: the calls table, verify's requests).
 
 Yahoo's prices and volumes are split-adjusted even with auto_adjust=False, so stock bars are made raw again: each download runs to
 today (no end), so every later split is seen; a row's Open, High, Low and Close are multiplied by the product of the split ratios
@@ -21,8 +23,8 @@ against 305.70 on 24 Dec 2026), and storing it would make up a price; the stock 
 from NSE's file. Index bars are left as Yahoo gives them: an index has no splits, and its volume may be 0.
 
 Yahoo's dividends are on today's split-adjusted share basis; actions() turns each one back to the share basis of its own ex-date (the
-Action contract) by multiplying by every split after it (a split on the dividend's own ex-date is not applied: Yahoo's figure for
-that day is already on the new basis). Splits are read up to today for that, whatever end is asked.
+Action contract) by multiplying by every split on or after that day (Yahoo's figure is on the new basis on a split's own ex-date too:
+BPCL 2012-07-13, 11 declared and a 1:1 bonus, is 5.5 in the new shares). Splits are read up to today for that, whatever end is asked.
 """
 
 import logging
@@ -202,6 +204,7 @@ class Yahoo:
         self._download = download
         self.bucket = bucket or _NoBucket()
         self.breaker = breaker
+        self.unanswered: list[str] = []  # the stocks the last actions() call got no price row for
         self.limits = limits or SourceLimits(calls_per_second=1 / 15, min_gap_seconds=15.0, hourly_budget=2000, symbols_per_call=BATCH)
 
     # --- DailyBars ------------------------------------------------------------------------------------------------
@@ -225,10 +228,15 @@ class Yahoo:
         if symbols is None:
             raise SourceError(NAME, "actions need a symbol list: Yahoo answers per stock")
         out: list[Action] = []
+        answered: set[str] = set()
+        self.unanswered = list(symbols)  # stays so when a batch raises
         for i in range(0, len(symbols), BATCH):
             tickers = {f"{s}.NS": s for s in symbols[i : i + BATCH]}
             for symbol, d in _per_ticker(self._fetch(list(tickers), start=start), tickers):
+                if "Close" in d.columns and d.Close.notna().any():
+                    answered.add(symbol)
                 out += _actions(symbol, d, start, end)
+        self.unanswered = [s for s in symbols if s not in answered]
         return out
 
     # --- downloads ------------------------------------------------------------------------------------------------
@@ -310,7 +318,7 @@ def _actions(symbol: str, d: pd.DataFrame, start: str, end: str) -> list[Action]
         if 0 < amount < np.inf and start <= day <= end:
             later = 1.0
             for ex, ratio in split_at:
-                later *= ratio if ex > day else 1.0  # strictly after: a split on the dividend's own ex-date is not applied
+                later *= ratio if ex >= day else 1.0  # its own ex-date's split too: the dividend is per share before it
             out.append(Action(symbol, day, "dividend", None, round(float(amount) * later, 6), NAME))
     return out
 

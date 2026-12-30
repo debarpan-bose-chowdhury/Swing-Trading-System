@@ -166,11 +166,11 @@ def _ctrl_c(stop: threading.Event) -> Iterator[None]:
 
 @contextlib.contextmanager
 def _study_lock(folder: Path) -> Iterator[None]:
-    """A Busy for the study's own lock as the one line the CLI prints; the ledger's Busy is left as it is."""
+    """A Busy for the study's own lock as the one line the CLI prints; the ledger's, and one that names a file to remove, are left as they are."""
     try:
         yield
     except Busy as error:
-        if str(folder / ".lock") in str(error):
+        if str(folder / ".lock") in str(error) and "remove" not in str(error):
             raise Busy(f"busy: another run holds {(folder / '.lock').as_posix()}") from None
         raise
 

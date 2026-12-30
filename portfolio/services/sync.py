@@ -143,7 +143,7 @@ def first_reconciled_day(store: EventStore) -> str | None:
 
 
 def awaiting_since(store: EventStore, before: str) -> dict[str, str]:
-    """The newest earlier sync's awaiting map (ticker -> the day its split or bonus wait started)."""
+    """The newest earlier sync's awaiting map (ticker -> the day its split or bonus wait started; a credit's, the ex-date)."""
     runs = [r for r in store.runs(COMMAND) if r.status in ("ok", "partial") and (r.summary.get("day") or "") < before]
     return dict(runs[-1].summary.get("awaiting", {})) if runs else {}
 
@@ -536,7 +536,7 @@ def _record(cfg, today, now_hhmm, kind, home, log, report, market, store, charge
     if observed is not None:
         adj, adj_lines, held_back, awaiting = reconcile(run.book, observed, today, run_id, prices.get,
                                                         lambda t: market.day_bar(t, today), ratios, first, ignore, grace_days=grace,
-                                                        waiting_since=awaiting_since(store, today), next_day=next_day)
+                                                        waiting_since=awaiting_since(store, today), next_day=next_day, synced=prev)
         for e in adj:
             run.add(e)
         run.settle()

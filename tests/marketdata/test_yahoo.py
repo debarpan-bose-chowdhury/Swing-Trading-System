@@ -230,14 +230,20 @@ def test_dividends_on_the_share_basis_of_their_ex_date():
     assert kwargs["start"] == "2020-01-01" and kwargs.get("end") is None  # read to today, for every later split
 
 
-def test_split_on_a_dividends_ex_date_does_not_scale_it_and_consolidations_do():
-    """Only splits strictly after a dividend's ex-date scale it: one on the same day is already in Yahoo's figure for that day."""
+def test_a_split_on_a_dividends_ex_date_scales_it_and_so_do_consolidations():
+    """A dividend is per share before its own ex-date's split, and Yahoo gives it per share after: BPCL 2012-07-13, 11 declared, 5.5 there."""
     dates = ["2021-06-01", "2021-09-01", "2022-01-03"]
     answer = frame(dates, dividends={"2021-06-01": 4.0, "2021-09-01": 3.0}, splits={"2021-06-01": 2.0, "2022-01-03": 0.5})
     acts = Yahoo(download=Download(lambda t, kw: grouped({"SBIN.NS": answer}))).actions("2021-01-01", "2022-12-31", ["SBIN"])
     divs = sorted((a.ex_date, a.amount) for a in acts if a.kind == "dividend")
-    assert divs == [("2021-06-01", 2.0), ("2021-09-01", 1.5)]  # x 0.5 for the later 2:1 consolidation; the same-day split not applied
+    assert divs == [("2021-06-01", 4.0), ("2021-09-01", 1.5)]  # x 0.5 for the later 2:1 consolidation, x 2 for the same-day split
     assert sorted((a.ex_date, a.ratio) for a in acts if a.kind == "split") == [("2021-06-01", 2.0), ("2022-01-03", 0.5)]
+
+
+def test_actions_name_the_stocks_that_got_no_answer():
+    dl = logs_failure("INFY.NS", reason=UNSERVED, rows=lambda tickers: grouped({"SBIN.NS": frame(DAYS), "INFY.NS": frame(DAYS, close=np.nan)}))
+    src = Yahoo(download=dl)
+    assert src.actions("2024-01-01", "2024-01-03", ["SBIN", "INFY", "OLD"]) == [] and src.unanswered == ["INFY", "OLD"]
 
 
 def test_actions_need_symbols():

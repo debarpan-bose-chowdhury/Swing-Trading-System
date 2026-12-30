@@ -3,6 +3,7 @@ data (the update fixes it) from history not backfilled (a backfill fixes it), th
 the credentials file (never printed) and the bhavcopy cache of the backtest as a local source. No source is called."""
 
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -46,6 +47,26 @@ def run(argv, env, capsys, now=LAST) -> tuple[int, str]:
     code = cli.main(argv, env=env, now=ist(now))
     got = capsys.readouterr()
     return code, got.out + got.err
+
+
+def test_a_refused_backfill_range_makes_no_home(tmp_path, capsys):
+    home = tmp_path / "home"
+    for argv in (["--from", "2026-12-02", "--to", "2026-12-01"], ["--from", "2027-06-01"]):
+        code, out = run(["backfill", *argv], env_for(home, tmp_path), capsys)
+        assert code == 1 and out.startswith(f"error: start {argv[1]} is after") and not home.exists()
+
+
+@pytest.mark.parametrize("change, words", [
+    ({"lock": {"readerWaitSeconds": "x"}}, "config lock.readerWaitSeconds must be a number, got 'x'"),
+    ({"mail": 3}, "config mail must be a block, got 3"),
+    ({"session": {"finalAfterIST": "25:99"}}, "session.finalAfterIST: must be a time HH:MM, got '25:99'"),
+    ({"historyStart": "yesterday"}, "historyStart: must be an ISO date YYYY-MM-DD, got 'yesterday'"),
+])
+def test_an_overlay_value_of_the_wrong_type_names_the_file_and_the_key(tmp_path, change, words):
+    p = tmp_path / "config.json"
+    p.write_text(json.dumps(change), encoding="utf-8")
+    with pytest.raises(ValueError, match=re.escape(f"{p}: {words}")):
+        load_config(p, env={})
 
 
 def test_check_exit_codes(tmp_path, capsys):
@@ -184,6 +205,16 @@ def test_update_exit_codes_and_scheduled_mode(tmp_path, capsys, monkeypatch, sta
     got, out = run(["update", "--scheduled"], env, capsys)
     assert got == scheduled and status.upper() in out
     assert seen[0][1] == ist(LAST) and seen[0][0]["historyStart"] == FIRST  # the user's config overlay
+
+
+def test_a_scheduled_repeat_after_a_clean_update_runs_nothing_and_one_by_hand_still_does(tmp_path, capsys, monkeypatch):
+    ran = []
+    monkeypatch.setattr(cli, "run_update", lambda cfg, now, *, env: ran.append(1) or result("ok", 0))
+    monkeypatch.setattr("marketdata.services.update.up_to_date", lambda cfg, env, now: LAST)
+    env = env_for(tmp_path / "home", tmp_path)
+    code, out = run(["update", "--scheduled"], env, capsys)
+    assert (code, ran) == (0, []) and "nothing to do" in out
+    assert run(["update"], env, capsys)[0] == 0 and ran == [1]
 
 
 def test_update_reads_the_credentials_file_and_never_prints_it(tmp_path, capsys, monkeypatch):

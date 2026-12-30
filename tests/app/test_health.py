@@ -113,7 +113,8 @@ def test_a_status_file_or_calendar_that_does_not_read(tmp_path, monkeypatch):
     got = by_name(beast(tmp_path, monkeypatch))["last runs"]
     assert got["status"] == "failed" and "cannot be read" in got["detail"]
     status_file(tmp_path)
-    got = by_name(beast(tmp_path, monkeypatch, trading_day=None))["last runs"]  # no store here: the calendar does not read
+    monkeypatch.setenv("MARKETDATA_HOME", str(tmp_path / "none"))  # no store there: the calendar does not read
+    got = by_name(beast(tmp_path, monkeypatch, trading_day=None))["last runs"]
     assert got["status"] == "unknown" and got["detail"].startswith("the market data calendar did not read")
     got = by_name(beast(tmp_path, monkeypatch, trading_day=lambda day: False))["last run"]
     assert (got["status"], got["detail"]) == ("ok", "no run window has closed in the last 30 days")

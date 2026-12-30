@@ -365,6 +365,9 @@ class Store:
         if version < need:
             self.close()
             raise ValueError(f"the store at {self.path} is at schema {version}, this code needs {need}: run python -m marketdata update once to migrate it")
+        if version > need:
+            self.close()
+            raise ValueError(f"the store at {self.path} is at schema {version}, newer than this code's {need}: update the code")
 
     def close(self) -> None:
         """Close the reader's connection, so a writer may open the file."""

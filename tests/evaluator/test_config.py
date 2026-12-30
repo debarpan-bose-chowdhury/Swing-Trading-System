@@ -19,7 +19,7 @@ def overlay(tmp_path, doc) -> dict:
 def test_the_shipped_values_are_the_ones_moved_in():
     cfg = api.settings({})
     assert cfg["evaluator"] == {"benchmark": "NIFTY 50", "riskFreeRatePct": 0.055, "tradingDaysPerYear": 252, "minObs": 60, "bearRegime": "BEAR"}
-    assert [r["from"] for r in cfg["tax"]["schedule"]] == ["2008-04-01", "2018-04-01", "2024-07-23"]
+    assert [r["from"] for r in cfg["tax"]["schedule"]] == ["2007-04-01", "2008-04-01", "2018-04-01", "2024-07-23"]
     assert cfg["tax"]["schedule"][-1] == {"from": "2024-07-23", "stcgPct": 0.20, "ltcgPct": 0.125, "ltcgExemptionInr": 125000, "cessPct": 0.04}
     assert cfg["tax"]["confirmed"] is True
     assert cfg["pass"] == {"windowYears": 3, "stepYears": 1, "windowPassShare": 0.6}
@@ -45,6 +45,8 @@ def test_an_unknown_block_is_refused_by_its_name(tmp_path):
     ({"evaluator": {"benchmark": "NIFTY 50"}}, "evaluator needs"),
     ({"tax": {"schedule": [], "confirmed": True}}, "tax needs"),
     ({"tax": {**SHIPPED["tax"], "confirmed": "yes"}}, "tax needs"),
+    ({"tax": {**SHIPPED["tax"], "confimred": False}}, "tax: unknown key.s. confimred"),
+    ([1, 2], "a JSON object expected"),
     ({"tax": {"schedule": list(reversed(SHIPPED["tax"]["schedule"])), "confirmed": True}}, "ascending"),
     ({"tax": {"schedule": [{**SHIPPED["tax"]["schedule"][0], "stcgPct": -1}], "confirmed": True}}, "numbers of 0 or more"),
     ({"tax": {"schedule": [{**SHIPPED["tax"]["schedule"][0], "stcgPct": 20}], "confirmed": True}}, "fractions below 1"),

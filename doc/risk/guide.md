@@ -126,7 +126,7 @@ is listed at once. A half-saved file is refused as not valid JSON; it is never r
 | `liquidity.advDays` | whole number ≥ 1 (`20`) | Sessions the average traded value (median of close × volume) is taken over | `LIQUIDITY` |
 | `liquidity.maxParticipationPct` | a fraction per bucket | A buy is at most this share of that average; no average known is no buy | `LIQUIDITY` |
 | `surveillance.blockEntryBandPct` | 2, 5, 10 or 20 (percent, not a fraction) | No buy of a stock whose price band is this or tighter | `SURVEILLANCE` |
-| `surveillance.exitOn` | list of `"GSM"`, `"T2T"` | A held stock on one of these lists is sold whole (GSM, T2T and ASM from stage 1 block a buy; ASM stage 0 is NSE's unreadable stage) | `RISK_SURVEILLANCE` |
+| `surveillance.exitOn` | list of `"GSM"`, `"T2T"` | A held stock on one of these lists is sold whole (GSM, T2T and ASM each block a buy, ASM at any stage, an unreadable one too) | `RISK_SURVEILLANCE` |
 | `surveillance.maxListAgeDays` | whole number ≥ 0 (`3`) | Trading days the newest stored lists may be old; older (or none) refuses every buy and makes no surveillance sell | `NO_SURVEILLANCE_DATA` |
 | `doNotTrade` | NSE symbols in capitals (`["M&M"]`) | Never bought | `DO_NOT_TRADE` |
 
@@ -213,8 +213,9 @@ uv run --project risk python -m risk show-limits --portfolio momentum_rotation.v
 |---|---|---|---|
 | `check` (or `--check`) | Reads RISK_HOME, account.json and its values files as a run reads them; no network, no writes. Says whether the files are the accepted version and, when they are, whether each strategy's code in `STRATEGY_HOME` is still the one fingerprinted at accept; warns about `doNotTrade` symbols the market data store has never listed | the files read (accepted or not: it says which) | a file does not read, RISK_HOME refused, the record does not verify |
 | `accept` | Checks the files and loads each entry as the daily run will, prints the change against the last accepted version (a diff per changed file), asks `Type yes to accept:` and records them as the next version. There is no flag that skips the question | accepted, or nothing to accept | anything but `yes`, a file refused (nothing recorded), the record does not verify, or another accept was recorded since the diff was shown |
-| `status` | The accepted version in force, when it was accepted, whether the files still match it, whether the record verifies, whether each strategy's code is still the one fingerprinted at accept (`strategy code:`), the live and paper strategies and the trading state. `--json`: one object with `home`, `acceptedVersion`, `acceptedAt`, `verified`, `filesMatch`, `codeMatch`, `code`, `live`, `paper`, `tradingState` | always, even when the files changed | RISK_HOME refused |
+| `status` | The accepted version in force, when it was accepted, whether the files still match it, whether the record verifies, whether each strategy's code is still the one fingerprinted at accept (`strategy code:`), the live and paper strategies and the trading state. `--json`: one object with `home`, `acceptedVersion`, `acceptedAt`, `verified`, `filesMatch`, `codeMatch`, `code`, `live`, `paper`, `tradingState` | always, even when the files changed or `risk.sqlite` does not open | RISK_HOME refused |
 | `verify` | Walks the record's hash chains, checks its triggers, and that the files are the last accepted version | the record verifies and the files match | a problem, one line each |
+| `health [--json] [--ci] [--dry-run]` | This layer's own health, which `python -m health` asks: RISK_HOME, the accepted files and the code lock (`--ci`: the sample account only; `--dry-run`: also reviews a fixed sample in memory). No network, no writes | ok or degraded | failed (3: could not tell) |
 | `show-limits [--portfolio NAME]` | The accepted limits for `live` (default) or a paper strategy, one per line. The rupee figures of the day are in the signal file's `limits` | shown | nothing accepted, or no such portfolio |
 
 An accept, in short (the diff's context lines left out):
@@ -251,14 +252,14 @@ hand, `.venv\Scripts\python.exe -m app.services.run`, or let the next scheduled 
 | 20:15, retried to 22:15 | The surveillance counts, once the lists are stored | `python -m app.services.surveillance` |
 | 21:45 Mon-Thu, retried to 08:00 (Friday's to Monday 08:00) | The live run: each strategy the account names decides on its own schedule, the risk manager reviews, the signal files and the day's HTML page are written | `python -m app.services.run` |
 | 22:30 Mon-Fri, retried to 08:00 | NAV checks, weekly statistics and the tax estimate | `python -m app evaluate` |
-| Next morning | **You place the orders by hand** from `app\data\risk\signals\signals_<date>.json`, the `RISK_*` sells included | |
+| Next morning | **You place the orders by hand** from `ENGINE_HOME\signals\signals_<date>.json`, the `RISK_*` sells included | |
 
 The live run, for the live portfolio, then the shadow, then each paper entry: loads the strategy named in the accepted
 account.json with its accepted settings (refusing code changed since accept); runs one Strategy SDK session (the strategy sizes its
 buys inside the room `ctx.limits` shows it); reviews its orders; and writes the signal file (schema 3, with the session's trail). Each action in the file is an order to place:
 the approved and trimmed strategy orders and the risk manager's own sells (`detail.riskManager: true`). The file also lists every
 `verdicts` entry, the `riskSells`, the day's `limits` in rupees and the accepted `account` version. Paper signal files are in
-`app\data\risk\paper\<label>\signals\` and are never traded.
+`ENGINE_HOME\paper\<label>\signals\` and are never traded.
 
 ## 10. What the review does to orders
 
@@ -268,7 +269,8 @@ Per portfolio and day, in this order:
 2. **The risk manager's sells.** Held strategy stocks on an `exitOn` list are sold whole (`RISK_SURVEILLANCE`). Then, if the
    holdings left after the strategy's sells are worth more than the invested cap × NAV, the excess is sold: holdings with no
    stop first (largest first), then by rupees at risk down to the stop, ties going to the smaller cap bucket, then the ticker;
-   whole stocks while they fit the excess, then one trim if it reaches the top-up minimum, else a warning `CAP_NOT_REACHED`.
+   whole stocks while they fit the excess, then one trim if it reaches the top-up minimum, else a warning `CAP_NOT_REACHED`. A stock with no close today counts
+   at its last close but can't be sold: what it alone keeps above the cap is warned `CAP_NOT_REACHED` too.
    The reason names the cap that binds: `RISK_DRAWDOWN`, `RISK_VOLATILITY` or `RISK_INVESTED_CAP`. A strategy buy of the same
    stock is refused `RISK_OVERRIDE`; a strategy sell at least as large goes out instead, a smaller one is `MERGED`
    (`MERGED_INTO_RISK_SELL`: its shares are part of the risk sell).
@@ -280,7 +282,7 @@ Per portfolio and day, in this order:
    verdict names the last one that cut it. A malformed order or a second order for one stock is refused `BAD_ORDER`.
 
 Warnings you may see: `SURVEILLANCE_STALE` (lists too old: no buys, no surveillance sells), `NO_ROW:<stock>` (no close today: kept,
-never sold on a missing price), `UNKNOWN_BUCKET:<stock>`, `NO_ADV:<stock>`, `OWN_PART_FLAGGED:<stock>` (your own holding is on an
+never sold on a missing price, and still counted in the invested and heat caps at its last close), `UNKNOWN_BUCKET:<stock>`, `NO_ADV:<stock>`, `OWN_PART_FLAGGED:<stock>` (your own holding is on an
 exit list: not sold, your call), `CAP_NOT_REACHED:<rupees>`, `NO_CAPITAL`, `SMALL_SELL:<stock>` (a partial sale
 below the smallest top-up: its charges weigh much; it is still sent).
 

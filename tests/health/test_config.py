@@ -30,6 +30,7 @@ def layer(**change) -> dict:
     (layer(extra=1), "layers[0].extra: unknown key"),
     (layer(module="News"), "layers[0].module: 'News' is not a package name"),
     (layer(timeoutSeconds="60"), "layers[0].timeoutSeconds: '60' is not a number"),
+    (layer(timeoutSeconds=float("inf")), "layers[0].timeoutSeconds: inf is not a number"),
     (layer(timeoutSeconds=0), "layers[0]: time limits must be above 0"),
     ({**GOOD, "layers": GOOD["layers"] * 2}, "layers: name 'news' repeats"),
     ({**GOOD, "disk": {"degradedBelowGb": 5, "failedBelowGb": 20}}, "disk.failedBelowGb: 20 is above degradedBelowGb 5"),

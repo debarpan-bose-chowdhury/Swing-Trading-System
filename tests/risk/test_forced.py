@@ -251,11 +251,18 @@ def test_a_strategy_sell_of_a_name_on_an_exit_list_is_not_counted_twice_against_
                            Verdict("AAA", "SELL", "APPROVED", None, 3000, 3000, "EXIT"))
 
 
-def test_a_strategy_sell_of_a_holding_with_no_close_is_left_out_of_the_cut():
+def test_a_strategy_sell_of_a_holding_with_no_close_frees_nothing_for_the_cut():
     f = facts(holdings=[held("AAA", 100, close=None), held("BBB", 3000, stop=None)], closes={"BBB": 100.0})
-    rv = review(account(maxInvestedPct=0.25), [sell("AAA", 100)], f)  # BBB alone is valued: 300,000, 50,000 over
-    assert risk_sells(rv) == [("BBB", 500, "RISK_INVESTED_CAP")]
+    rv = review(account(maxInvestedPct=0.25), [sell("AAA", 100)], f)  # 310,000 with AAA, which can't be sold today: 60,000 over
+    assert risk_sells(rv) == [("BBB", 600, "RISK_INVESTED_CAP")]
     assert verdict_of(rv, "AAA") == Verdict("AAA", "SELL", "APPROVED", None, 100, 100, "EXIT")
+
+
+def test_a_cap_a_suspended_holding_alone_breaks_sells_the_rest_and_says_what_is_left():
+    f = facts(holdings=[held("AAA", 3000, close=None), held("BBB", 500)])
+    rv = review(account(maxInvestedPct=0.1), [], f)  # 350,000 invested, cap 100,000
+    assert risk_sells(rv) == [("BBB", 500, "RISK_INVESTED_CAP")]
+    assert rv.warnings == ("NO_ROW:AAA", "CAP_NOT_REACHED:200000")
 
 
 def test_a_tie_between_the_drawdown_and_the_volatility_cap_names_drawdown():

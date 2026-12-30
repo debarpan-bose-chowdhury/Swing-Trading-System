@@ -17,7 +17,7 @@ start the service:
 ```bash
 export TLS_CERTFILE=certs/cert.pem
 export TLS_KEYFILE=certs/key.pem
-python -m app
+python -m health serve
 ```
 
 Without both it says so in one line and exits 1. On PowerShell, use `$env:TLS_CERTFILE` and `$env:TLS_KEYFILE`. On Windows CMD, use `set TLS_CERTFILE=certs\cert.pem`.

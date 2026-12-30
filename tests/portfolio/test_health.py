@@ -24,6 +24,8 @@ def at(text: str) -> datetime:
 @pytest.fixture
 def env(tmp_path, monkeypatch):
     monkeypatch.setenv("MARKETDATA_CREDENTIALS", str(tmp_path / "none.env"))
+    (tmp_path / "home").mkdir()
+    (tmp_path / "home" / "cash_flows.csv").write_text("date,type,amount_inr,note\n2026-01-01,OPENING,100000,\n", encoding="utf-8")
     return {"PORTFOLIO_HOME": str(tmp_path / "home"), "MARKETDATA_CREDENTIALS": str(tmp_path / "none.env"), **SECRETS}
 
 
@@ -43,6 +45,12 @@ def test_ci_and_the_dry_run(capsys):
     r = parse(capsys.readouterr().out, "portfolio", "ci", True)
     assert code == 0 and r.status is Status.OK and [c.name for c in r.checks] == ["config", "sample fills"]
     assert r.checks[1].detail == "a buy and a sell leave cash Rs 100,097.00"
+
+
+def test_before_the_first_sync_a_missing_opening_row_is_named(env):
+    (Path(env["PORTFOLIO_HOME"]) / "cash_flows.csv").unlink()
+    doc, c = checks(env, "2026-01-07 10:00")
+    assert c["inputs"]["status"] == "failed" and "OPENING" in c["inputs"]["detail"] and health.exit_code(doc) == 1
 
 
 def test_no_record_fails(env):

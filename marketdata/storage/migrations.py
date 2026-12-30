@@ -34,6 +34,8 @@ def schema_version(con: duckdb.DuckDBPyConnection) -> int:
 def migrate(con: duckdb.DuckDBPyConnection) -> int:
     """Apply the missing migrations in one transaction and set meta.schema_version; returns the version now in place."""
     version = schema_version(con)
+    if version > max(MIGRATIONS):
+        raise ValueError(f"the store is at schema {version}, newer than this code's {max(MIGRATIONS)}: update the code")
     pending = [n for n in sorted(MIGRATIONS) if n > version]
     if not pending:
         return version

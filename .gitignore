@@ -18,5 +18,15 @@ backtest/data/
 hpo/data/
 hpo/tries.json.*
 
+# the homes' own files, should one be copied into the repository
+portfolio.sqlite*
+risk.sqlite*
+*.duckdb
+*.duckdb.wal
+cash_flows.csv
+seed_positions.csv
+/account.json
+graphify-out/
+
 # marketdata: the real credentials file (credentials.env.example is the committed template)
 marketdata/credentials.env

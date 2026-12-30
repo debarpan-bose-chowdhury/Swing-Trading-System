@@ -29,7 +29,7 @@ from backtest import errors as cli
 from backtest.engine.holdout import holdout_of
 from backtest.errors import Refused
 from evaluator import api as evaluator
-from marketdata.core.calendar import rebalance_dates
+from marketdata.api import rebalance_dates
 
 # The yardstick's own regime and group shares, fixed here so it stays independent of the strategy under test
 YARDSTICK_REGIME = {"persistenceWeeks": 4, "windows": (50, 200, 63)}

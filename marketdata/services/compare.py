@@ -539,8 +539,8 @@ def actions_agreement(
 def split_check(splits: Iterable[Action], frames: Mapping[str, pd.DataFrame | None]) -> list[dict]:
     """For each split or bonus (one row per symbol and ex-date; found_by names who reported it, ratios each one's product of its
     splits and bonuses on the day, ratio the first's): does each source's bars show the raw jump on the ex-date (close the session
-    before over open on it, within 25% of any reported ratio: "unadjusted") or a smooth series ("adjusted")? The module expects raw
-    prices from every source."""
+    before over open on it, within 25% of any reported ratio and nearer to it than to no jump: "unadjusted") or a smooth series ("adjusted")? The module
+    expects raw prices from every source."""
     rows: dict[tuple[str, str], dict] = {}
     for (symbol, day), ratios in _share_ratios(splits).items():
         rows[(symbol, day)] = {"symbol": symbol, "date": day, "ratio": next(iter(ratios.values())), "ratios": ratios, "found_by": list(ratios)}
@@ -552,7 +552,7 @@ def split_check(splits: Iterable[Action], frames: Mapping[str, pd.DataFrame | No
                 row[name] = "no data"
                 continue
             jump = float(before.close.iloc[0]) / float(on.open.iloc[0])
-            raw = any(abs(jump / r - 1) < 0.25 for r in row["ratios"].values())
+            raw = any(abs(jump / r - 1) < 0.25 and abs(math.log(jump / r)) < abs(math.log(jump)) for r in row["ratios"].values())
             row[name] = f"jump x{jump:.2f} ({'unadjusted' if raw else 'adjusted'})"
     return list(rows.values())
 

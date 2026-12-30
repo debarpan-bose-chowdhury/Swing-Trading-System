@@ -59,20 +59,20 @@ def surveillance(**changes: object) -> Surveillance:
     return dataclasses.replace(FRESH, **changes)
 
 
-def held(ticker: str, qty: int, close: float | None = 100.0, stop: float | None = 90.0) -> Holding:
-    return Holding(ticker, qty, close, stop)
+def held(ticker: str, qty: int, close: float | None = 100.0, stop: float | None = 90.0, mark: float | None = 100.0) -> Holding:
+    return Holding(ticker, qty, close, stop, mark)
 
 
 def facts(*, nav: float = 1_000_000.0, cash: float | None = None, holdings: Iterable[Holding] = (), own: Iterable[str] = (),
           twr: Iterable[tuple[str, float]] = (), rebalance: Iterable[str] = (), closes: Mapping[str, float] | None = None,
           adv: Mapping[str, float] | None = None, bucket: Mapping[str, str] | None = None, surv: Surveillance = FRESH,
           charges: Rate | None = None) -> Facts:
-    """Facts with defaults; cash defaults to NAV less the priced holdings, closes to PRICES plus each priced holding's close."""
+    """Facts with defaults; cash defaults to NAV less the holdings (a suspended one at its mark), closes to PRICES plus each priced holding's close."""
     holdings = tuple(holdings)
     priced = {h.ticker: h.close for h in holdings if h.close is not None}
     closes = dict(PRICES | priced) if closes is None else dict(closes)
     if cash is None:
-        cash = nav - sum(h.qty * h.close for h in holdings if h.close is not None)
+        cash = nav - sum(h.qty * (h.mark if h.close is None else h.close) for h in holdings)
     adv = dict.fromkeys(closes, 1e12) if adv is None else dict(adv)
     bucket = dict.fromkeys(closes, "LargeCap") if bucket is None else dict(bucket)
     return Facts(DAY, nav, cash, holdings, frozenset(own), tuple(twr), frozenset(rebalance), closes, adv, bucket, surv,

@@ -6,6 +6,7 @@ or removes the Engine's Windows tasks (app.adapters.schedule); health reports th
 import json
 import runpy
 import sys
+import warnings
 from pathlib import Path
 
 from app.cli import FAILED, OK, parser
@@ -19,7 +20,9 @@ def _stage(module: str, name: str, argv: list[str]) -> int:
     saved = sys.argv
     sys.argv = [f"python -m app {name}", *argv]
     try:
-        runpy.run_module(module, run_name="__main__", alter_sys=False)
+        with warnings.catch_warnings():  # check runs the stages in one process, and the run stage imports the surveillance stage's code
+            warnings.filterwarnings("ignore", ".*found in sys.modules", RuntimeWarning)
+            runpy.run_module(module, run_name="__main__", alter_sys=False)
         return OK
     except SystemExit as done:
         return OK if done.code is None else done.code if isinstance(done.code, int) else FAILED

@@ -96,7 +96,8 @@ md backfill
 
 - The holiday list NSE serves starts in 2011. For the years before, the backfill treats a weekday with no bar in any day file
   or index file (while the next session has bars) as a holiday and stores it (step `inferredHolidays`, a "holidays: ...
-  inferred" note). A year from 2011 on is never filled this way, nor one that has a calendar day from a source: a failed
+  inferred" note). A year from 2011 on is never filled this way, nor one that has a calendar day from a source (the special
+  sessions the backfill adds itself don't count): a failed
   download of its list is retried instead.
 - An ETF keeps its symbol when the fund house changes its ISIN (a scheme merger), so a new ISIN of the same fund house under
   that symbol continues the same series. Another fund house's units under the symbol start a new series, with an issue
@@ -104,6 +105,9 @@ md backfill
   was left out that way is asked again, once, by the next backfill.
 - A session stored without its ETFs (the newest session of every run before the fix of 26 Dec 2026, as NSE's listing file names
   none) is asked again by the next backfill. So are index days a source lacked: each is asked of the next source in the order.
+- Yahoo answers "possibly delisted" for every stock that has left the market, and now and then for one that still trades. Such a
+  stock is asked once more in the same run; if it still gets no answer, a note and a `source_empty` issue name it, and the next
+  backfill asks for it again.
 
 Then the TRI. The backfill fetches its history from niftyindices.com, and each update then adds the new sessions. The site
 has two addresses for it: the one that answers is asked first from then on, and the log has a warning for each that failed,
@@ -143,7 +147,8 @@ This creates the Windows Task Scheduler task "MarketData Update". It runs `updat
 - whether or not you are logged on, never two at once, and again every 30 minutes up to 6 times after a failure.
 
 Each run fills every session since the newest one stored, so a missed day or a week offline is caught up by the next run.
-Running it more often costs nothing: a run on a current store fetches almost nothing.
+Once a run has ended without an error, the later repeats of that evening do nothing; after a failed or incomplete run they
+try again. `update` without `--scheduled` always runs.
 
 - `--at HH:MM` sets another daily time (IST).
 - `md schedule --show` prints the task as Windows has it; `md schedule --remove` deletes it.

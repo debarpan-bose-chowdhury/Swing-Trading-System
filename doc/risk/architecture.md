@@ -105,8 +105,8 @@ There is no risk image: `Dockerfile.live` copies `risk/` and sets `RISK_HOME=/da
 1. **Caps.** The drawdown cap (`replay_drawdown` over `facts.twr`, or the caller's `Caps` for the same last day) and the
    volatility cap. Invested cap = min(`maxInvestedPct`, drawdown cap, volatility cap); the reason of a cut names the one that
    binds (ties: drawdown, then volatility), `RISK_INVESTED_CAP` when neither is below 100%.
-2. **State.** Base = min(NAV, `capitalCapInr`); invested and heat over the priced holdings (a holding with no close warns
-   `NO_ROW` and is never priced into a sale); cash room = cash − `cashBufferPct` × base. Bad facts (NaN NAV, a ticker twice, two
+2. **State.** Base = min(NAV, `capitalCapInr`); invested and heat over every holding, one with no close today at the price
+   NAV values it at (it warns `NO_ROW` and is never sold by a risk sell: ADR 0015); cash room = cash − `cashBufferPct` × base. Bad facts (NaN NAV, a ticker twice, two
    closes for one ticker) raise: an adapter fault, never a silent pass.
 3. **Risk sells** (`forced.py`), unless halted refuses them: surveillance exits on the strategy part (only with fresh lists), then
    the cut of invested − cap × NAV, after the strategy's approved sells, riskiest first (no stop first by value, then rupees at
@@ -124,7 +124,7 @@ There is no risk image: `Dockerfile.live` copies `risk/` and sets `RISK_HOME=/da
 | 1 | `TradingState` | `TRADING_STATE` | the state is not active |
 | 2 | `NoCapital` | `NO_CAPITAL` | NAV ≤ 0 |
 | 3 | `DoNotTrade` | `DO_NOT_TRADE` | the ticker is in `doNotTrade` |
-| 4 | `SurveillanceEntry` | `SURVEILLANCE`, `NO_SURVEILLANCE_DATA` | on GSM or T2T, on ASM from stage 1, or a band ≤ `blockEntryBandPct`; lists stale or undated |
+| 4 | `SurveillanceEntry` | `SURVEILLANCE`, `NO_SURVEILLANCE_DATA` | on GSM, T2T or ASM (at any stage, an unreadable one too: ADR 0015), or a band ≤ `blockEntryBandPct`; lists stale or undated |
 | 5 | `NoStop` | `NO_STOP` | the buy has no stop |
 | 6 | `NoPrice` | `NO_PRICE` | no close today |
 | 7 | `BadStop` | `BAD_STOP` | stop not finite, below 0 or not below the close |
@@ -188,8 +188,9 @@ or before the day, which resets the peak. Empty and one-day series give 100%.
 2. The code lock (`risk/adapters/strategies.py`): the fingerprint of every strategy the account names, from `STRATEGY_HOME`,
    joins the files as a `code:<strategy>` entry; then each entry (live, then each paper entry) is loaded with its settings through
    the Strategy SDK, and an entry the daily run would refuse (a strategy that does not load or whose own setup fails, settings
-   that do not fit, a pin its version does not match) is refused before the question. That load runs in the accept process
-   itself: it imports the strategy and runs its `__init__`, with `RISK_HOME` set, unlike the daily run's own process for it.
+   that do not fit, a pin its version does not match) is refused before the question. That load imports the
+   strategy and runs its `__init__`, so it runs in a process of its own with no secret and no home in its environment, as the
+   daily run's does.
 3. The record must verify. If the files and fingerprints hash to the last accepted version: "nothing to accept", exit 0 (a
    change to a strategy's code alone is a new version).
 4. A unified diff per changed file or fingerprint against the last accepted texts; `Type yes to accept:` on stdin; anything but
@@ -275,6 +276,7 @@ environment and checks its lock (`.github/workflows/build.yml`).
 | [0012](adr/0012-queued-orders-re-reviewed-each-session.md) | Queued backtest orders are reviewed again each session |
 | [0013](adr/0013-shadow-reviewed-under-the-account.md) | The shadow portfolio is reviewed under the account |
 | [0014](adr/0014-each-strategy-session-in-its-own-process.md) | Each strategy session runs in a process of its own |
+| [0015](adr/0015-suspended-holdings-and-unreadable-stages.md) | A suspended holding fills the caps; an ASM name is blocked at any stage |
 
 ## 10. Quality requirements
 
@@ -285,7 +287,7 @@ environment and checks its lock (`.github/workflows/build.yml`).
 | account.json saved half-way, or with a typo'd key | Refused by name (`not valid JSON (line, column)`, `unknown key: ...`), exit 1; never read as defaults |
 | A strategy sends a buy with no stop, a zero quantity, or a sell of a stock it does not hold | `NO_STOP`, `BAD_ORDER`, `NOT_HELD`; the rest of the review goes on |
 | The record has no index history yet, or one day | Drawdown and volatility caps 100%, no division by zero |
-| A held stock has no close today (suspended) | `NO_ROW:<t>`, kept, no sale priced on a missing close |
+| A held stock has no close today (suspended) | `NO_ROW:<t>`, kept, no sale priced on a missing close; it still fills the invested and heat caps at the price NAV values it at, and `CAP_NOT_REACHED` when the other risk sells can't cover an excess |
 | RISK_HOME unset, inside OneDrive or inside the repository | Refused naming the variable and the path |
 | account.json edited after the last accept | The live run writes nothing, mails `ACCOUNT_NOT_ACCEPTED`, exit 1 |
 | A row of risk.sqlite edited by hand | `verify` names the row; every write and every live run refused until it verifies |

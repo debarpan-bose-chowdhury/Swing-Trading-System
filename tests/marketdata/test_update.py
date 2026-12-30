@@ -15,7 +15,7 @@ from marketdata.config import CalendarRef, build_sources, home, load_config
 from marketdata.errors import Busy, NotPublished, SourceError
 from marketdata.providers.http import CallRecord
 from marketdata.services.run import CallLog
-from marketdata.services.update import run_update
+from marketdata.services.update import run_update, up_to_date
 from marketdata.storage.duckdb_store import Store
 from marketdata.storage.lock import LOCK_NAME
 from tests.marketdata.fakes import FIRST, INDICES, Market, ist, seed, sources
@@ -519,3 +519,29 @@ def test_run_write_lets_go_and_counts_nothing_when_its_block_raises(tmp_path):
     assert run.stored is True
     assert sorted(store.instruments().symbol) == ["BBB"]  # the raised write's rows rolled back
     store.close()
+
+
+def test_a_repeat_has_nothing_to_do_only_after_an_update_that_ended_ok_for_the_newest_session(tmp_path, cfg):
+    day, env = "2026-12-14", {"MARKETDATA_HOME": str(tmp_path / "home")}
+    assert up_to_date(cfg, env, ist(day)) is None  # no store yet
+    store, _, src = setup(tmp_path, ist(day))
+    src["nse_site"].fail = raiser(SourceError("nse_site", "down"), "caps")
+    assert run_update(cfg, ist(day), src, store, env={}).status == "partial"
+    store.close()
+    assert up_to_date(cfg, env, ist(day)) is None  # a step failed: the next repeat tries it again
+    src["nse_site"].fail = None
+    store = Store.open(tmp_path / "home", read_only=False)
+    assert run_update(cfg, ist(day), src, store, env={}).status == "ok"
+    store.close()
+    assert up_to_date(cfg, env, ist(day)) == day
+    assert up_to_date(cfg, env, ist("2026-12-15")) is None  # the next session is final: its first run works
+
+
+def test_december_stores_next_years_holidays_and_notes_a_list_not_out_yet(tmp_path, cfg):
+    store, _, src = setup(tmp_path, ist("2026-12-14"))
+    r = run_update(cfg, ist("2026-12-14"), src, store, env={})
+    assert r.status == "ok" and "no source lists 2027 yet" in r.summary
+    given = src["nse_site"].holidays
+    src["nse_site"].holidays = lambda year: {"2027-01-26": "holiday"} if year == 2027 else given(year)
+    r = run_update(cfg, ist("2026-12-15"), src, store, env={})
+    assert store.calendar()["2027-01-26"] == "holiday" and "2027" not in r.summary

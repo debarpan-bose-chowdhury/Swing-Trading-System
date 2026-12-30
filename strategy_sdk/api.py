@@ -38,10 +38,16 @@ from strategy_sdk.loader import Found, HomeRefused, Loaded, discover, folder_of,
 from strategy_sdk.runner import SessionRunner
 from strategy_sdk.store import Saved, StateStore
 
-__all__ = ["Check", "Decision", "Found", "HomeRefused", "Loaded", "LookaheadRefused", "Order", "RunPlan", "Saved", "SessionRunner",
+__all__ = ["Check", "Decision", "Found", "HomeRefused", "Loaded", "LookaheadRefused", "Order", "PROCESS_ENV", "RunPlan", "Saved", "SessionRunner",
            "SettingsInvalid", "StateInvalid", "StateStore", "StrategyCheckFailed", "StrategyInvalid", "StrategyState",
            "backtest_runner", "daily_runner", "discover", "dry_run_world", "fingerprint", "history_sessions", "home", "load", "load_document",
            "read_settings", "run_session", "settings_space"]
+
+# all a process that runs strategy code sees of its caller's environment (the daily run, risk accept):
+# what Python and the system need to start (no secret, no home of a record)
+PROCESS_ENV = frozenset({"PATH", "PATHEXT", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE",
+                     "TEMP", "TMP", "TMPDIR", "HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "LANG", "LC_ALL", "LC_CTYPE", "TZ",
+                     "PYTHONUTF8", "PYTHONIOENCODING", "PYTHONHASHSEED", "PYTHONDONTWRITEBYTECODE", "PYTHONPATH", "VIRTUAL_ENV"})
 
 
 def home(env: Mapping[str, str] | None = None) -> Path:

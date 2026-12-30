@@ -105,7 +105,17 @@ class PerfTests(unittest.TestCase):
         self.assertIsNone(evaluator.compound(series([])))
 
 
+    def test_a_curve_below_zero_has_no_drawdown_figure(self):
+        p = evaluator.perf(pd.Series([100.0, -10.0, 20.0, 30.0], index=["2026-01-05", "2026-01-06", "2026-01-07", "2026-01-08"]).pct_change(), 0.0)
+        self.assertEqual((p["maxDrawdown"], p["ulcerIndex"], p["calmar"]), (None, None, None))
+
+
 class WindowTests(unittest.TestCase):
+    def test_a_missing_benchmark_day_keeps_its_move(self):
+        navs = pd.DataFrame({"date": ["2026-01-05", "2026-01-06", "2026-01-07"], "twr_index": 1.0, "bench_close": [200.0, np.nan, 220.0],
+                             "active_regime": "BULL"})
+        self.assertAlmostEqual(evaluator.compound(evaluator.frames(navs, navs.iloc[:0]).bench.dropna()), 0.1)
+
     def frame(self, n=100, bear_from=60):
         idx = [d.date().isoformat() for d in pd.bdate_range("2026-01-05", periods=n)]
         rng = np.random.default_rng(3)

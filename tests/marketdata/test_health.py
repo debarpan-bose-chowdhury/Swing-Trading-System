@@ -4,6 +4,7 @@ health levels (today's session waiting for the evening update is ok); the dry ru
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import duckdb
 import pytest
 
 from health.core.model import Status as Level
@@ -12,6 +13,7 @@ from marketdata import cli, config, health
 from marketdata.errors import Busy
 from marketdata.read import report
 from marketdata.read.status import Status
+from marketdata.services import schedule
 
 IST = timezone(timedelta(hours=5, minutes=30))
 SECRETS = {"ANGEL_API_KEY": "k1", "ANGEL_CLIENT_CODE": "c1", "ANGEL_MPIN": "1234", "ANGEL_TOTP_SECRET": "JBSWY3DPEHPK3PXP"}
@@ -44,7 +46,8 @@ def test_ci_and_the_dry_run(capsys):
     assert r.checks[1].detail == "a fresh store took 20 bars and 1 split, newest 2024-01-12"
 
 
-def test_beast_without_a_store_fails_and_names_the_home(capsys, tmp_path):
+def test_beast_without_a_store_fails_and_names_the_home(capsys, tmp_path, monkeypatch):
+    monkeypatch.setattr(schedule, "windows", lambda: False)  # whatever tasks this PC has
     code = cli.main(["health", "--json"], env={"MARKETDATA_HOME": str(tmp_path), "MARKETDATA_CREDENTIALS": str(tmp_path / "x.env"), **SECRETS})
     r = parse(capsys.readouterr().out, "marketdata", "beast", False)
     assert code == 1 and r.paths == (str(tmp_path),) and {c.name: c.status for c in r.checks} == {"credentials": Level.OK, "store fresh": Level.FAILED}
@@ -69,6 +72,7 @@ def test_no_store_busy_or_a_refused_home(monkeypatch, cfg):
     assert fresh(monkeypatch, cfg, "2026-01-07 10:00", report.Health(Path("/md"), cfg, None, "gone"))["status"] == "failed"
     assert fresh(monkeypatch, cfg, "2026-01-07 10:00", Busy("held"))["status"] == "unknown"
     assert fresh(monkeypatch, cfg, "2026-01-07 10:00", ValueError("inside the repo"))["detail"] == "inside the repo"
+    assert fresh(monkeypatch, cfg, "2026-01-07 10:00", duckdb.IOException("the end of the file"))["status"] == "failed"  # S1-MD-069
 
 
 def test_unset_credentials_are_degraded_and_a_bad_config_fails(capsys, tmp_path):

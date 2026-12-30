@@ -34,6 +34,9 @@ def run(module: str, *argv: str) -> tuple[int, str, str]:
             code = 0
         except SystemExit as done:
             code = 0 if done.code is None else done.code
+            if not isinstance(code, int):  # sys.exit("text"): Python prints the text and exits 1
+                err.write(f"{code}\n")
+                code = 1
     return code, out.getvalue(), err.getvalue()
 
 

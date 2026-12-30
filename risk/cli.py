@@ -148,7 +148,10 @@ def _diff(old: str, new: str, name: str, label: str) -> list[str]:
 
 
 def cmd_status(args: argparse.Namespace, home: Path, now: datetime) -> int:
-    last, problems = last_accepted(home), _problems(home)
+    try:
+        last, problems = last_accepted(home), _problems(home)
+    except Refused as e:  # a record that does not open: status still says so
+        last, problems = None, [str(e)]
     account = last.account if last else None
     try:
         match = last is not None and _matches(home, last)
@@ -165,7 +168,7 @@ def cmd_status(args: argparse.Namespace, home: Path, now: datetime) -> int:
         return OK
     print(f"home: {home}")
     if last is None:
-        print("accepted: nothing accepted yet (run python -m risk accept)")
+        print(f"record: {problems[0]}" if problems else "accepted: nothing accepted yet (run python -m risk accept)")
         return OK
     print(f"accepted version {last.version_no} at {last.accepted_at}; files {'match it' if match else 'changed or broken: run python -m risk accept'}")
     print(f"record: {'verifies' if not problems else problems[0]}")
@@ -181,8 +184,10 @@ def cmd_status(args: argparse.Namespace, home: Path, now: datetime) -> int:
 def cmd_verify(args: argparse.Namespace, home: Path, now: datetime) -> int:
     if not RiskStore.exists(home):
         raise Refused(f"no risk record in {home}: nothing accepted yet, run python -m risk accept")
-    problems = _problems(home)
-    last = _accepted(home)
+    try:
+        problems, last = _problems(home), _accepted(home)
+    except Refused as e:  # the file does not open: the copy to put back is what helps
+        raise Refused("\n".join([str(e), *_restore_hint(home)])) from None
     if last is None:
         problems.append("nothing accepted yet: run python -m risk accept")
     else:

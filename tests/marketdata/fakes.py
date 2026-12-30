@@ -242,11 +242,16 @@ class FakeYahoo(FakeStock):
     def __init__(self, market: Market, name: str = "yahoo", *, batch: int = 50, **kw):
         super().__init__(market, name, **kw)
         self.batch = batch
+        self.silent: list[set[str]] = []  # the stocks each next actions() call gives no answer for, one set a call
+        self.unanswered: list[str] = []
 
     def actions(self, start: str, end: str, symbols: list[str] | None) -> list[Action]:
         asked = list(symbols or [])
         for i in range(0, len(asked), self.batch):
             self._call("actions", start, end, tuple(asked[i : i + self.batch]))
+        silent = self.silent.pop(0) if self.silent else set()
+        self.unanswered = [s for s in asked if s in silent]
+        asked = [s for s in asked if s not in silent]
         sym, ex, amount = DIVIDEND
         return [Action(sym, ex, "dividend", None, amount, self.name)] if sym in asked and start <= ex <= end else []
 

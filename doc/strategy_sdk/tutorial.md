@@ -132,5 +132,5 @@ warnings as `CHECK_FAILED:<code>`. `--set params.top_n=8` changes one setting fo
 3. Run `python -m risk accept` and type `yes`.
 
 From the next daily run it trades on its own portfolio `paper-weekly_momentum.weekly_momentum`, with its own signal files under
-`app\data\risk\paper\` and its own section on the day's HTML page. Change the code and the run stops naming it until you accept
+`ENGINE_HOME\paper\` and its own section on the day's HTML page. Change the code and the run stops naming it until you accept
 again.

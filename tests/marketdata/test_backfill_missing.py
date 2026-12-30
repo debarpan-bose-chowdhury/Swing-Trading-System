@@ -142,6 +142,27 @@ def test_a_year_no_source_lists_gets_its_holidays_from_the_day_files(tmp_path, c
     assert any(n.strip().startswith("holidays: ") and "inferred from the day files for 2026" in n for n in r.summary.splitlines())
 
 
+def test_a_special_session_is_no_list_and_each_years_holidays_are_stored_with_its_index_bars(tmp_path, cfg, monkeypatch):
+    """2009 and 2010 hold a special session the backfill adds itself, so their 30 holidays were never stored (S1-BT-019); and a run
+    stopped after the index bars asked them all again (R2-031)."""
+    from marketdata.services import reference
+
+    monkeypatch.setattr(reference, "HOLIDAY_LISTS_FROM", 2027)
+    monkeypatch.setattr(reference, "SPECIAL_SESSIONS", ("2026-11-07",))  # a Saturday
+    cfg["historyStart"] = "2026-09-01"
+    store, src = setup(tmp_path, ["2026-11-10"])
+    market = src["nse_files"].market
+    index = market.index
+    market.index = lambda name, start, end: index(name, start, end).query("date != '2026-11-10'")
+    for s in src.values():
+        if hasattr(s, "holidays"):
+            s.holidays = lambda year: {}
+    whole = reference.inferred_holidays_step
+    monkeypatch.setattr(reference, "inferred_holidays_step", lambda run, through=None: whole(run, through) if through else None)
+    run_backfill(cfg, "2026-11-02", None, src, store, now=ist(LAST), env={})  # as if stopped before the last holiday step
+    assert store.calendar().get("2026-11-07") == "special" and store.calendar().get("2026-11-10") == "holiday"
+
+
 def test_a_year_with_a_stored_calendar_day_or_from_2011_gets_no_inferred_holiday(tmp_path, cfg, monkeypatch):
     from marketdata.services import reference
 
@@ -201,3 +222,28 @@ def _refused_fill(tmp_path, cfg):
     refused = sorted(set(store.issues(kinds=["bars_refused"]).query("symbol == @symbol").date))
     assert refused and refused[0] == changed and symbol in set(store.instruments("equity").symbol)
     return store, src, symbol, real, refused
+
+
+def test_a_halted_session_logged_missing_is_asked_again_and_its_short_file_stored(tmp_path, cfg, monkeypatch):
+    """2009-05-18: NSE halted the market minutes after it opened, so its file holds 578 stocks, under minStocksPerDay. It was refused as
+    SHORT_DAY and logged day_missing; named in HALTED_SESSIONS it is asked again and stored, and no other short day is."""
+    from marketdata.core import validate
+    from marketdata.services import backfill
+
+    halted, short = "2026-11-10", "2026-11-12"
+    store, src = setup(tmp_path, [halted, short])
+    run_backfill(cfg, "2026-11-02", None, src, store, now=ist(LAST), env={})
+    assert logged(store) == [halted, short]
+    whole = src["nse_files"].market
+    fresh = type(whole)(ist(LAST))
+    for s in src.values():
+        if hasattr(s, "market"):
+            s.market = fresh
+    full = src["nse_files"].bars
+    src["nse_files"].bars = lambda day, symbols: full(day, symbols).head(6) if day in (halted, short) else full(day, symbols)
+    for module in (validate, backfill):
+        monkeypatch.setattr(module, "HALTED_SESSIONS", (halted,))
+    cfg["sources"]["dailyBars"]["order"] = ["nse_files"]
+    run_backfill(cfg, "2026-11-02", None, src, store, now=ist(LAST), env={})
+    stocks = {day: [s for s in store.bars(None, day, day).symbol if not s.startswith("NIFTY")] for day in (halted, short)}  # an index keeps its row
+    assert len(stocks[halted]) == 6 and not stocks[short]

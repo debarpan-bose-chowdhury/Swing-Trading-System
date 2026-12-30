@@ -8,12 +8,12 @@ from portfolio.core.reconcile import missed_buy_price, reconcile
 from tests.portfolio.test_routing import D1, D2, book, buy, intent, next_day
 
 
-def run(b, observed, actions=None, ltp=None, bar=None, first=False, ignore=frozenset(), since=None, day=D2):
+def run(b, observed, actions=None, ltp=None, bar=None, first=False, ignore=frozenset(), since=None, day=D2, synced=None):
     actions = {t: (r, D2) if isinstance(r, float) else r for t, r in (actions or {}).items()}  # a bare ratio: ex-date today
     events, lines, held_back, waiting = reconcile(b, observed, day, "run-2", ltp or (lambda t: None), bar or (lambda t: None), actions, first,
-                                                  ignore, grace_days=10, waiting_since=since, next_day=next_day)
+                                                  ignore, grace_days=10, waiting_since=since, next_day=next_day, synced=synced)
     assert held_back == {line.split()[1].rstrip(":") for line in lines if line.startswith(("CREDIT_OVERDUE", "UNPRICED"))}
-    assert set(waiting) == {line.split()[1].rstrip(":") for line in lines if line.startswith("AWAITING_STORE")}
+    assert set(waiting) == {line.split()[1].rstrip(":") for line in lines if line.startswith(("AWAITING", "CREDIT_OVERDUE"))}
     return events, lines
 
 
@@ -153,8 +153,16 @@ def test_keys_are_stable_so_a_rerun_adds_nothing_twice():
 
 
 def test_a_split_still_not_credited_after_the_grace_days_is_overdue_and_held_back():
-    events, lines = run(book(buy("A", 20)), {"A": (10, 100.0)}, actions={"A": (2.0, "2025-12-20")})
-    assert events == [] and lines[0].startswith("CREDIT_OVERDUE A")
+    old = {"A": (2.0, "2025-12-20")}
+    for seen in ({"since": {"A": "2025-12-20"}}, {"synced": "2025-12-19"}):  # the last sync waited for it; no sync since the ex-date
+        events, lines = run(book(buy("A", 20)), {"A": (10, 100.0)}, actions=old, **seen)
+        assert events == [] and lines[0].startswith("CREDIT_OVERDUE A")
+
+
+def test_a_sale_missed_after_an_old_bonus_was_credited_is_a_trade():
+    """S1-PF-065: half the shares sold with the PC off looked like the old bonus never credited, and was held back for good."""
+    events, lines = run(book(buy("A", 20)), {"A": (10, 50.0)}, actions={"A": (2.0, "2025-06-03")}, synced=D1)
+    assert lines[0].startswith("MISSED_SELL A") and [(e.kind, e.get("qty")) for e in events] == [("Sell", 10)]
 
 
 def test_a_split_the_store_lacks_is_inferred_from_the_broker_after_the_grace_days():

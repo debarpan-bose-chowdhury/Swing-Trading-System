@@ -183,6 +183,14 @@ def _main(args: argparse.Namespace, given: Mapping[str, str], now: datetime) -> 
         load_failed(args, config.home({}, given), now, e)
         print(f"error: {_one_line(e)}", file=sys.stderr)
         return FAILED
+    if args.command == "backfill":  # before the log: a refused range makes no home
+        from marketdata.services.backfill import check_range
+
+        try:
+            check_range(args.start or cfg["historyStart"], args.end, now)
+        except ValueError as e:
+            print(f"error: {_one_line(e)}", file=sys.stderr)
+            return FAILED
     with run_log(args, config.home(cfg, env), now) as handler:
         return _command(args, cfg, env, now, logged=handler is not None)
 
@@ -235,6 +243,12 @@ def _finish(result: "RunResult", scheduled: bool = False) -> int:
 
 
 def _update(args: argparse.Namespace, cfg: dict, env: Mapping[str, str], now: datetime) -> int:
+    from marketdata.services.update import up_to_date
+
+    if args.scheduled and (day := up_to_date(cfg, env, now)):
+        print(f"Market data: {day} was already updated without an error; nothing to do.")
+        log.info("exit 0 (ok): %s was already updated without an error; nothing to do", day)
+        return OK
     return _finish(run_update(cfg, now, env=env), args.scheduled)
 
 

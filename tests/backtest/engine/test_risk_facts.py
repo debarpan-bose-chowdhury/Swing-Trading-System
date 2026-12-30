@@ -60,13 +60,13 @@ class FactsTests(unittest.TestCase):
     def test_nav_holdings_closes_and_the_nav_row_live_rules_records(self):
         day = DAYS[20]  # AAA closes at 30, GAP has no bar (its last close 50)
         s = self.session(day)
-        self.assertEqual(s.held, (("AAA", 10, 30.0), ("GAP", 4, None)))
+        self.assertEqual(s.held, (("AAA", 10, 30.0, 30.0), ("GAP", 4, None, 50.0)))
         expected, _ = nav_row(day, 10 * 30.0 + 4 * 50.0, self.ledger.cash, 0.0, None)
         self.assertEqual(s.row, expected)  # the stale name at its last close, as decide values it
         f = risk_facts.facts(self.feed, s, self.feed.at(day).members(), risk_facts.surveillance(surv_proxy.no_surveillance(day), day, Cal()),
                              {"AAA": 27.0}, ["NEW", "AAA"], 20, risk_facts.Charges({}))
         self.assertEqual((f.asof, f.nav, f.cash, f.own), (day, s.row["nav"], self.ledger.cash, frozenset()))
-        self.assertEqual([(h.ticker, h.qty, h.close, h.stop) for h in f.holdings], [("AAA", 10, 30.0, 27.0), ("GAP", 4, None, None)])
+        self.assertEqual([(h.ticker, h.qty, h.close, h.stop, h.mark) for h in f.holdings], [("AAA", 10, 30.0, 27.0, 30.0), ("GAP", 4, None, None, 50.0)])
         self.assertEqual(dict(f.closes), {"AAA": 30.0, "NEW": 5.0})  # no close for a name without today's bar
         self.assertEqual(dict(f.bucket), {"AAA": "LargeCap", "GAP": "SmallCap"})  # NEW is in no bucket: risk uses SmallCap's caps
 
@@ -118,7 +118,7 @@ class SurveillanceTests(unittest.TestCase):
         d["data"].update(asm={"LT": {"A1": 1, "A0": 0}, "ST": {"A2": 2}}, gsm={"G": 1}, t2t=["T"], bandPct={"B": 5.0})
         s = risk_facts.surveillance(d, DAYS[3], Cal())
         self.assertEqual((s.exit_lists["GSM"], s.exit_lists["T2T"]), (frozenset({"G"}), frozenset({"T"})))
-        self.assertEqual(s.entry_blocked, frozenset({"A1", "A2", "G", "T"}))  # ASM stage 1 or more blocks entries only
+        self.assertEqual(s.entry_blocked, frozenset({"A0", "A1", "A2", "G", "T"}))  # ASM blocks entries only, at any stage
         self.assertEqual(dict(s.band_pct), {"B": 5.0})
 
     def test_no_lists_is_no_data_not_an_empty_list(self):

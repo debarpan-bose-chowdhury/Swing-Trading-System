@@ -528,6 +528,9 @@ def test_a_busy_started_study_is_busy_first(fake):
         code, out, err = fake.call(command)
         assert (code, err.splitlines()) == (2, [busy]), command
     assert files(fake.folder) == before
+    (fake.folder / ".lock").write_text("abc")  # no process id: no run holds it, so the message says what to remove (S1-HPO-044)
+    code, out, err = fake.call("resume")
+    assert code == 2 and "holds no process id; remove it if no run is going" in err
 
 
 def _edit(**fields):
@@ -736,10 +739,10 @@ def test_seed_ledger_carries_the_old_names_tries_and_is_idempotent(tmp_path):
     assert "momentum_rotation carries live_rules: 2 tries" in out and "momentum_rotation carries simple: 2 tries" in out
 
 
-def test_the_committed_ledger_counts_every_past_try_under_momentum_rotation():
+def test_the_committed_ledger_keeps_every_past_try_under_momentum_rotation():
     committed = {k: set(v) for k, v in json.loads((REPO / "hpo/tries.json").read_text(encoding="utf-8"))["strategies"].items()}
-    assert committed[STRATEGY] == committed["live_rules"] | committed["simple"]
-    assert len(committed[STRATEGY]) == 74
+    past = committed["live_rules"] | committed["simple"]
+    assert len(past) == 74 and committed[STRATEGY] >= past  # it only grows: a new study adds to it
 
 
 def test_acceptance_spawn_pool(fake, tmp_path):

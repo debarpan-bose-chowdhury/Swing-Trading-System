@@ -26,6 +26,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 PACKAGES = ("app", "portfolio", "risk", "strategy_sdk", "evaluator", "backtest", "hpo", "marketdata", "news", "health", "examples")
 FLOOR = 95.0
+SUITE_LIMIT = 3 * 3600.0  # seconds: market data's, the slowest, takes under an hour on a busy PC; a suite over it hangs
 
 
 @dataclass(frozen=True)
@@ -71,7 +72,12 @@ def run_suite(suite: Suite, rc: Path, env: dict, logs: Path) -> dict:
     start = time.monotonic()
     log = logs / f"{suite.name}.log"
     with log.open("w", encoding="utf-8") as out:
-        code = subprocess.run(command(suite, rc), cwd=REPO, env=env, stdout=out, stderr=subprocess.STDOUT, check=False).returncode
+        try:
+            code = subprocess.run(command(suite, rc), cwd=REPO, env=env, stdout=out, stderr=subprocess.STDOUT, check=False,
+                                  timeout=SUITE_LIMIT).returncode
+        except subprocess.TimeoutExpired:  # shortcut: on Linux only uv is killed, not its pytest; kill the group if CI ever runs this
+            code = 1
+            out.write(f"\nstopped: still running after {SUITE_LIMIT / 60:.0f} minutes\n")
     lines = [x for x in log.read_text(encoding="utf-8", errors="replace").splitlines() if x.strip()]
     return {"suite": suite.name, "exit": code, "seconds": round(time.monotonic() - start, 1), "result": lines[-1] if lines else "", "log": str(log)}
 
@@ -130,7 +136,13 @@ def main(argv=None) -> int:
         r = run_suite(suite, rc, env, work)
         results.append(r)
         print(f"{suite.name:<13} {'ok  ' if r['exit'] == 0 else 'FAIL'} {r['seconds']:>7.1f}s  {r['result']}", flush=True)
-    packages = per_package(coverage(rc, work, env), sample)
+    try:
+        report = coverage(rc, work, env)
+    except (subprocess.CalledProcessError, OSError) as e:  # no suite measured anything: still a summary, every package below the floor
+        report = {"files": {}}
+        (work / "coverage.txt").write_text(f"no coverage data: {e}\n", encoding="utf-8")
+        print(f"no coverage data: {e}")
+    packages = per_package(report, sample)
     floor = None if args.only else args.min
     print(f"\ncoverage (line and branch), floor {floor if floor is not None else 'not applied (--only)'}%:")
     for name, v in packages.items():

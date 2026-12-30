@@ -442,6 +442,8 @@ def _run(
     with store.lock():
         records = _settle_store(store, fresh)
         _settle_conditions(store, _conditions(spec, start, end, fingerprint, ledger))
+        if lost := {r["tryKey"] for r in records if r.get("tryKey")} - ledger.keys(spec.strategy):  # fewer tries make the gate easier
+            raise RuntimeError(f"tries ledger shrank: {ledger.path} lost {len(lost)} of the keys of {spec.strategy!r} this study recorded")
         unfinished = sum(r["status"] == "asked" for r in records if not r["plateau"])
         if unfinished and warn_unfinished is not None:
             warn_unfinished(unfinished)

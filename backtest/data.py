@@ -40,8 +40,9 @@ from backtest import config
 from backtest import errors as cli
 from backtest.dividends import Dividends
 from backtest.pit import INDEX_KEY, PitData
-from marketdata.api import MarketData, live_bucket_rules
+from marketdata.api import COMPAT_COLS, MarketData, live_bucket_rules, surveillance_lists
 
+COLS = COMPAT_COLS  # the columns of a series
 INDEX_NAME = "NIFTY 50"  # the store's name of the benchmark index and of its TRI
 BENCHMARK_MAX_GAP = 5  # trading sessions a TRI may miss at either end of a run's span (backtest.run) and the clock's longest index gap
 DIVIDEND_COLS = ["Ticker", "ExDate", "Amount"]
@@ -183,3 +184,15 @@ def load_tri(md: MarketData, before: str | None) -> pd.DataFrame | None:
     out = pd.DataFrame({"Date": df.date.astype(str).to_numpy(), "Close": df.value.to_numpy(float)})
     return out if before is None else out[out.Date < before].reset_index(drop=True)
 
+
+def stored_lists(md: MarketData) -> dict[str, dict]:
+    """Every day the store holds surveillance lists for -> that day's lists as the app reads them (marketdata.api.surveillance_lists), each
+    stock named as it was on that day. Walked back from the newest day, one stored day a view: a stored day holds all four lists, so
+    a list whose newest rows are older was empty that day."""
+    out, view = {}, md
+    with md.reading():
+        while not (rows := view.surveillance()).empty:
+            day = str(rows.date.max())
+            out[day] = surveillance_lists(rows[rows.date == day], day)
+            view = md.as_of((pd.Timestamp(day) - pd.Timedelta(days=1)).date().isoformat())
+    return dict(sorted(out.items()))

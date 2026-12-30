@@ -206,6 +206,21 @@ def test_a_buy_of_a_held_name_with_no_close_today_is_no_price_even_if_the_sessio
     assert rv.warnings == ("NO_ROW:AAA",)
 
 
+@pytest.mark.parametrize("close", [100.0, None])  # None: suspended today, valued in NAV at its last close
+def test_a_suspended_holding_fills_the_invested_and_heat_caps_as_a_priced_one(close):
+    f = facts(holdings=[held("AAA", 4000, stop=90.0), held("DDD", 1000, close=close, stop=90.0)])  # 500,000 invested, 50,000 at risk
+    full = review(account(maxInvestedPct=0.5), [buy("BBB", 500)], f)
+    assert (verdict(full, "BBB").qty_out, verdict(full, "BBB").rule) == (0, "INVESTED_CAP")
+    hot = review(account(heatCapPct=0.05), [buy("BBB", 500)], f)
+    assert (verdict(hot, "BBB").qty_out, verdict(hot, "BBB").rule) == (0, "HEAT_CAP")
+
+
+@pytest.mark.parametrize("mark", [None, float("nan"), -1.0])
+def test_a_holding_with_neither_a_close_nor_a_value_is_an_adapter_fault(mark):
+    with pytest.raises(ValueError, match="'AAA' has no close and no value"):
+        review(account(), [], facts(nav=1e6, cash=0.0, holdings=[held("AAA", 100, close=None, mark=mark)]))
+
+
 def test_max_orders_per_day_counts_strategy_sells_but_never_refuses_them():
     f = facts(holdings=[held("BBB", 300), held("CCC", 300)])
     rv = review(account(maxOrdersPerDay=1), [sell("BBB", 300), sell("CCC", 300, priority=2), buy("AAA", 300)], f)

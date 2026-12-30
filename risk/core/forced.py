@@ -1,7 +1,7 @@
 """The risk manager's own sells, made before any strategy order: first every held strategy name on a surveillance exit list (exitOn),
 then, while invested is still above the invested cap x NAV once the strategy's approved sells are made, the riskiest names whole and
-at most one trim. The own part is never sold, and a holding with no close today is never priced into a sale (it was warned NO_ROW
-when the state started)."""
+at most one trim. The own part is never sold, and a holding with no close today is never sold (it was warned NO_ROW
+when the state started), though it counts in invested: what the other sells can't cover is warned CAP_NOT_REACHED."""
 
 import math
 from collections.abc import Mapping
@@ -68,6 +68,8 @@ def _cap_cut(state: State, left: list[Holding], excess: float, reason: str) -> l
             break
         if excess <= RUPEE:
             break
+    else:  # every name that can be sold is, and a holding with no close today still keeps invested above the cap
+        state.warn(f"CAP_NOT_REACHED:{excess:.0f}")
     return sells
 
 

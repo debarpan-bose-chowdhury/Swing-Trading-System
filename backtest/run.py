@@ -68,10 +68,10 @@ from backtest.engine.report import PRICE_BENCH_LABEL, TODAY_LABEL
 from backtest.engine.sdk_strategy import PitMarket, SdkStrategy
 from backtest.errors import Refused
 from evaluator import api as evaluator
-from marketdata.core.calendar import Calendar
+from marketdata.api import Calendar
 from portfolio.sim import SimLedger
 from strategy_sdk import api as sdk
-from strategy_sdk.core.errors import StrategyCheckFailed
+from strategy_sdk.api import StrategyCheckFailed
 
 ENGINE_VERSION = "1"
 PACKAGES = ("numpy", "pandas", "pyarrow")
@@ -111,7 +111,7 @@ def load_config(overlays=(), sets=(), strategy: str | None = None, account: str 
         cfg["strategy"] = {**s, "settings": settings}
     if account:
         cfg["account"] = account
-    return cfg
+    return config.contain_paths(cfg)  # an overlay's paths too
 
 
 def build_strategy(run: config.RunSetup) -> SdkStrategy:
@@ -225,6 +225,8 @@ def validate(cfg: dict, start: str | None, end: str | None, open_holdout: bool =
     dates = list(idx.Date)
     if not dates:
         raise bt_data.MissingInput(f"no {bt_data.INDEX_NAME} index in the market data store; run python -m marketdata backfill first")
+    if cfg["universe"]["mode"] == "today" and not any(md.universe("live").values()):  # here, not after a compare's other cases have run
+        raise bt_data.MissingInput("universe.mode today needs today's names and no market cap list is stored; run python -m marketdata update first")
     holdout = holdout_of(cfg)
     hstart, _ = holdout.peek_start(dates[-1])
     end = end or cfg["window"]["end"]

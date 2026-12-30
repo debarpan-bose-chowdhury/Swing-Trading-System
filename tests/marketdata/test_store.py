@@ -354,6 +354,16 @@ def test_runs_calls_and_issues(store):
         con.close()
 
 
+def test_a_store_newer_than_the_code_is_refused(tmp_path):
+    """S1-MD-075: a layout this code does not know was read as if it were current."""
+    Store.open(tmp_path, read_only=False).close()
+    with duckdb.connect(str(tmp_path / DB_NAME)) as con:
+        con.execute("UPDATE meta SET value = '99' WHERE key = 'schema_version'")
+    for read_only in (True, False):
+        with pytest.raises(ValueError, match="schema 99, newer than this code's .*: update the code"):
+            Store.open(tmp_path, read_only=read_only)
+
+
 def test_migrate_from_empty_and_idempotent(tmp_path):
     s = Store.open(tmp_path, read_only=False)
     newest = max(MIGRATIONS)

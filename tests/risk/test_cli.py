@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from risk import cli
+from risk.adapters.strategies import load_problems
 from risk.home import current_files
 from risk.store.sqlite import FILE, RiskStore
 from tests.cli_run import tree
@@ -64,6 +65,32 @@ def test_accept_refuses_an_entry_the_daily_run_would_refuse(home, env, monkeypat
     assert "account.json refused: the daily run would not run these entries; nothing recorded" in captured.err
     assert re.search(problem, captured.err), captured.err
     assert cli.PROMPT not in captured.out and versions(home) == 0
+
+
+def test_a_strategy_sees_no_secret_and_no_home_during_accept(home, env, monkeypatch, tmp_path, capsys):
+    """S1-RK-057: accept loaded the strategies in its own process, with the broker's secrets and every home in reach."""
+    seen = tmp_path / "seen.txt"
+    code = Path(env["STRATEGY_HOME"]) / "simple" / "strategy.py"
+    code.write_text(f"import os\nprint('noise')\nopen({str(seen)!r}, 'w').write(' '.join(sorted(os.environ)))\n" + code.read_text(encoding="utf-8"),
+                    encoding="utf-8")
+    monkeypatch.setenv("ANGEL_API_KEY", "placeholder")
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    assert accept(env, monkeypatch, "no\n") == 1 and cli.PROMPT in capsys.readouterr().out
+    names = seen.read_text().split()
+    assert "PATH" in {n.upper() for n in names} and not [n for n in names if n.startswith("ANGEL_") or n.endswith("_HOME")]
+
+
+def test_a_strategy_that_ends_its_process_is_refused(home, env, monkeypatch, capsys):
+    (Path(env["STRATEGY_HOME"]) / "simple" / "strategy.py").write_text("import os\nos._exit(7)\n", encoding="utf-8")
+    assert accept(env, monkeypatch) == 1 and "(exit 7) without an answer" in capsys.readouterr().err and versions(home) == 0
+
+
+def test_the_entry_check_in_this_process(env):
+    """What the entry check's own process runs, here where coverage sees it."""
+    entries = [["live", "simple", "0.4.x", "values/simple.json", simple_values(252)], ["paper[0]", "simple", "0.3.x", "v.json", simple_values(999)]]
+    pin, setting = load_problems(Path(env["STRATEGY_HOME"]), entries)
+    assert pin == "live.pin 0.4.x does not match simple version 0.3.0" and "999 is outside" in setting
 
 
 def test_accept_notes_a_since_after_today(home, env, monkeypatch, capsys):
@@ -320,7 +347,13 @@ def test_accept_is_refused_when_another_accept_lands_while_the_owner_reads_the_d
 
 def test_a_store_file_sqlite_cannot_read_is_exit_1_naming_it(home, env, capsys):
     (home / FILE).write_bytes(b"not a database" * 100)
-    for argv in (["status"], ["verify"], ["check"], ["show-limits"]):
+    copy = home / "backups" / "risk_2026-12-01.sqlite"
+    copy.parent.mkdir()
+    copy.write_bytes(b"")
+    assert cli.main(["status"], env=env) == 0 and "record: " in capsys.readouterr().out  # status still answers (S1-RK-083)
+    assert cli.main(["status", "--json"], env=env) == 0 and json.loads(capsys.readouterr().out)["verified"] is False
+    assert cli.main(["verify"], env=env) == 1 and copy.name in capsys.readouterr().err  # and verify names the copy (S1-RK-082)
+    for argv in (["verify"], ["check"], ["show-limits"]):
         assert cli.main(argv, env=env) == 1, argv
         err = capsys.readouterr().err
         assert f"{home / FILE}: sqlite cannot open it (file is not a database)" in err and "Traceback" not in err, argv

@@ -14,7 +14,7 @@ import os
 import sys
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import date, datetime, time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -40,6 +40,15 @@ UNDERLYING_ALIASES = {"NIFTY": "NIFTY 50", "BANKNIFTY": "NIFTY BANK"}  # NSE F&O
 log = logging.getLogger("marketdata.config")
 
 
+_KINDS = {dict: "a block", list: "a list", str: "text", bool: "true or false"}
+
+
+def _same_kind(default: object, value: object) -> bool:
+    """Whether value may stand for the packaged default: null either way, the same JSON type, or any two numbers."""
+    number = lambda x: isinstance(x, (int, float)) and not isinstance(x, bool)
+    return default is None or value is None or type(default) is type(value) or (number(default) and number(value))
+
+
 def _overlay(base: dict, extra: dict, where: str) -> dict:
     """base with extra's keys laid over it; a key base lacks raises ValueError naming its path (but an OPTIONAL_SOURCES block)."""
     out = dict(base)
@@ -57,6 +66,8 @@ def _overlay(base: dict, extra: dict, where: str) -> dict:
             raise ValueError(f"unknown config key {path!r} (known here: {', '.join(sorted(base))})")
         if isinstance(base[key], dict) and isinstance(value, dict):
             out[key] = _overlay(base[key], value, path)
+        elif not _same_kind(base[key], value):
+            raise ValueError(f"config {path} must be {_KINDS.get(type(base[key]), 'a number')}, got {value!r}")
         else:
             out[key] = value  # a value, a list, or a block whose default is null
     return out
@@ -75,6 +86,12 @@ def load_config(path: Path | None = None, env: Mapping[str, str] | None = None) 
             cfg = _overlay(cfg, overlay, "")
         except ValueError as e:
             raise ValueError(f"{extra}: {e}") from None
+    for key, value, parse, form in (("historyStart", cfg["historyStart"], date.fromisoformat, "an ISO date YYYY-MM-DD"),
+                                    ("session.finalAfterIST", cfg["session"]["finalAfterIST"], time.fromisoformat, "a time HH:MM")):
+        try:
+            parse(value)
+        except (TypeError, ValueError):
+            raise ValueError(f"{extra or PACKAGED}: {key}: must be {form}, got {value!r}") from None
     _check_orders(cfg, extra or PACKAGED)
     _check_aliases(cfg.get("underlyingAliases"))
     _check_index_aliases(cfg.get("indexAliases"))

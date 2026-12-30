@@ -2,7 +2,9 @@
 
 Every read is cut at ctx.day: the market port is reachable only through the context's own methods, which ask for rows on or before
 the day and refuse a frame or series that comes back with a later row (LookaheadRefused), so a strategy cannot see the future even
-through a faulty adapter. The context is frozen: a strategy cannot move ctx.day or swap the port. It also holds the portfolio's
+through a faulty adapter. That guards against mistakes, not against a strategy that reaches round it to the private port
+(ctx._market): the owner reads a strategy's code before accepting it. The context is frozen: a strategy cannot move ctx.day or
+swap the port. It also holds the portfolio's
 holdings, cash and NAV (from the portfolio layer: the strategy never computes NAV, design S2), the risk manager's room (limits)
 when the caller has it, the caller's charge estimate (charge), the strategy's saved memory (state), what earlier sections of the
 same session decided (plan, eligible, ranked, exits_plan, which only the pipeline sets), the day's facts for the record (report,

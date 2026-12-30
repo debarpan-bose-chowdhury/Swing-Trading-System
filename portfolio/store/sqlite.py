@@ -93,8 +93,8 @@ class SqliteStore:
 
     @classmethod
     def open(cls, home: Path, readonly: bool = False) -> "SqliteStore":
-        """The store at home (created, with its schema, unless readonly). ValueError for a home the check refuses or a file of
-        another schema version."""
+        """The store at home (created, with its schema, unless readonly). ValueError for a home the check refuses, a file of
+        another schema version, or a missing or empty one beside backups."""
         home = check_home(home)
         path = home / FILE
         if readonly:
@@ -117,6 +117,9 @@ class SqliteStore:
 
     def _schema(self) -> None:
         if not self._has_meta():
+            if copies := sorted((self.path.parent / "backups").glob("portfolio_*.sqlite")):  # a record a crash emptied, not a new one
+                raise ValueError(f"{self.path} is empty, but the home has backups: put back the newest good file, {copies[-1]} "
+                                 "(doc/portfolio/guide.md, `verify` fails)")
             if self.readonly:
                 raise ValueError(f"{self.path} has no portfolio schema")
             with self._tx():
