@@ -483,3 +483,5 @@ def test_pit_rules_refuse_a_window_that_needs_more_days_than_it_holds():
     for days in (0, 21):
         with pytest.raises(ValueError, match="rankMinObs must be from 1 to rankWindow"):
             pit_rules({**rules, "rankMinObs": days})
+    with pytest.raises(ValueError, match="rankWindow must be a window of 1 session or more, got 0"):
+        pit_rules({**rules, "rankWindow": 0})

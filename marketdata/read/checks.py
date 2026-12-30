@@ -33,6 +33,8 @@ def pit_rules(rules: dict) -> dict:
     missing = [k for k in PIT_RULES[:3] if k not in rules]
     if unknown or missing:
         raise ValueError(f"pit rules need {list(PIT_RULES[:3])} (optional {list(PIT_RULES[3:])}): missing {missing}, unknown {unknown}")
+    if rules["rankWindow"] < 1:
+        raise ValueError(f"pit rules: rankWindow must be a window of 1 session or more, got {rules['rankWindow']}")
     if not 1 <= rules["rankMinObs"] <= rules["rankWindow"]:  # more days than the window holds: every group would be empty
         raise ValueError(f"pit rules: rankMinObs must be from 1 to rankWindow ({rules['rankWindow']}), got {rules['rankMinObs']}")
     return rules
