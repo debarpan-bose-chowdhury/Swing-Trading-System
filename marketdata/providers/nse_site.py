@@ -16,7 +16,7 @@ import logging
 import math
 import re
 import zipfile
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -45,7 +45,8 @@ LISTS = {
     "BAND": (ARCHIVE + "/content/equities/sec_list.csv", "Symbol", "Band", None, ()),
 }
 ROMAN = {"I": 1, "II": 2, "III": 3, "IV": 4, "V": 5, "VI": 6}
-_AMOUNT = re.compile(r"\b(?:rs|re|inr)\b\.?[\s\-:/]*(\d+(?:\.\d+)?)", re.I)
+_AMOUNT = re.compile(r"\b(?:rs|re|inr)\b\.?[\s\-:/]*((?:\d{1,3}(?:,\d{2,3})*,\d{3}|\d+)(?:\.\d+)?)", re.I)  # "Rs 1,100" too
+_BREAKDOWN = re.compile(r"\([^()]*dividend[^()]*\)", re.I)  # "Rs 15 (Interim Dividend Rs 5 And Special Dividend Rs 10)": the 15 again
 _BONUS = re.compile(r"(?:bonus|\bbon\b)\D{0,80}?(\d+)\s*:\s*(\d+)", re.I)  # bounded: a real subject is short; "Bon-1:1" until 2010
 # A split told without "from", as most were until 2018: "Fv Split Rs.10/- To Re.1/-", "Fv Splt Frm Rs 10 To Rs 2", "Fv Spl-Rs10tors2/Bon-1:1",
 # "Agm/Div-Rs.2/Fv Rs10tors5". The two face values must follow the word within its clause: "Spl" alone is mostly a special dividend.
@@ -79,9 +80,13 @@ class NseSite:
 
     # --- Instruments ---------------------------------------------------------------------------------------------
     def instruments(self, as_of: str) -> list[Instrument]:
-        """Kept-series stocks from EQUITY_L.csv listed on or before as_of (the file lists today's securities only)."""
+        """Kept-series stocks from EQUITY_L.csv listed on or before as_of (the file lists today's securities only). An answer without the
+        symbol or series column, or without a row, is a SourceError: never "no stocks"."""
         out, seen = [], set()
-        for row in self._csv(EQUITY_L):
+        rows = self._table(EQUITY_L, ("SYMBOL", "SERIES"))
+        if not rows:
+            raise SourceError(self.name, f"{EQUITY_L}: no stock in the list")
+        for row in rows:
             symbol, series = row.get("SYMBOL", ""), row.get("SERIES", "")
             listed = _date(row.get("DATE OF LISTING", ""), "%d-%b-%Y")
             if not symbol or series not in SERIES_KEEP or symbol in seen or (listed is not None and listed > as_of):
@@ -147,23 +152,28 @@ class NseSite:
 
     def _pr_url(self, data: list | dict, day: str) -> str:
         """The archive address of the "Bhavcopy (PR)(zip)" entry whose tradingDate is `day`; without one, CurrentDay's (else the first
-        listed), whose name caps() then checks. The listed host is replaced by ARCHIVE when it is another NSE host."""
+        listed), whose name caps() then checks. The listed host is replaced by ARCHIVE when it is another of NSE's archive hosts or is
+        named without encryption; an address that is not NSE's own, over https, is a SourceError."""
         if isinstance(data, list):
             lists = [data]
-        else:  # CurrentDay first: the answer can list PreviousDay ahead of it
+        elif isinstance(data, dict):  # CurrentDay first: the answer can list PreviousDay ahead of it
             lists = [data[k] for k in sorted(data, key=lambda k: k != "CurrentDay") if isinstance(data[k], list)]
+        else:
+            raise SourceError(self.name, f"daily reports: no list in the answer (a {type(data).__name__})")
         entries = [i for v in lists for i in v if isinstance(i, dict) and "bhavcopy (pr)(zip)" in str(i.get("displayName", "")).lower()]
         if not entries:
             raise SourceError(self.name, "Bhavcopy (PR)(zip) entry not found in daily reports")
         item = next((i for i in entries if _trading_date(i.get("tradingDate")) == day), entries[0])
         path, file = item.get("filePath"), item.get("fileActlName")
-        if not path or not file:
+        if not (path and file and isinstance(path, str) and isinstance(file, str)):
             raise SourceError(self.name, "Bhavcopy (PR)(zip) entry lacks filePath/fileActlName")
         url = f"{path.rstrip('/')}/{file}"
         parts = urlsplit(url)
         host = (parts.hostname or "").lower()
-        if parts.scheme == "https" and host != urlsplit(ARCHIVE).hostname and host.startswith("nsearchives.nseindia."):
-            url = ARCHIVE + parts.path
+        if host.startswith("nsearchives.nseindia."):
+            return ARCHIVE + parts.path
+        if parts.scheme != "https" or not host.endswith(".nseindia.com"):
+            raise SourceError(self.name, f"the reports' PR zip is not on NSE's site over https: {parts.scheme}://{host}")
         return url
 
     # --- Holidays ------------------------------------------------------------------------------------------------
@@ -174,6 +184,8 @@ class NseSite:
             raise SourceError(self.name, f"holiday master {year}: no CM list in the answer")
         out = {}
         for item in data["CM"]:
+            if not isinstance(item, dict):
+                raise SourceError(self.name, f"holiday master {year}: a {type(item).__name__} in place of a holiday")
             day = _date(str(item.get("tradingDate", "")), "%d-%b-%Y")
             if day is None:
                 raise SourceError(self.name, f"holiday master {year}: bad tradingDate {item.get('tradingDate')!r}")
@@ -195,10 +207,7 @@ class NseSite:
         rows, failed, tables = {}, [], {}
         for list_name, (url, sym_col, val_col, filter_col, _allowed) in LISTS.items():
             try:
-                header, tables[list_name] = self._table(url)
-                lacking = [c for c in dict.fromkeys([sym_col, val_col, filter_col]) if c and c not in header]
-                if lacking:
-                    raise SourceError(self.name, f"{url}: no {', '.join(lacking)} column (header {header[:5]})")
+                tables[list_name] = self._table(url, dict.fromkeys(c for c in (sym_col, val_col, filter_col) if c))
             except SourceError as e:
                 log.warning("%s: %s list failed: %s", self.name, list_name, e.reason)
                 failed.append(list_name)
@@ -221,14 +230,19 @@ class NseSite:
     def actions(self, start: str, end: str, symbols: list[str] | None) -> list[Action]:
         """Dividends (Rs a share; several on one ex-date add up), face-value splits and consolidations (old / new face value) and
         bonuses (a:b gives (a + b) / b) from the corporate-actions API, kept series only. Other subjects are left out. A row the API
-        lists twice (same symbol, ex-date and subject, ignoring case and spacing) counts once."""
+        lists twice (same symbol, ex-date and subject, ignoring case and spacing) counts once. An answer without a list of actions, or
+        with actions of which none has an ex-date that reads, is a SourceError: never "no actions"."""
         url = CORPORATE_ACTIONS.format(start=_dmy(start), end=_dmy(end))
         data = self._json(url)
-        items = data if isinstance(data, list) else data.get("data", []) if isinstance(data, dict) else []
+        items = data.get("data") if isinstance(data, dict) else data
+        if not isinstance(items, list) or not all(isinstance(i, dict) for i in items):
+            raise SourceError(self.name, f"{url}: no list of actions in the answer")
+        if items and not any(_date(str(i.get("exDate", "")), "%d-%b-%Y") for i in items):
+            raise SourceError(self.name, f"{url}: no ex-date reads (the first is {items[0].get('exDate')!r})")
         found: dict[tuple[str, str, str], float | None] = {}
         seen: set[tuple[str, str, str]] = set()
         for item in items:
-            symbol, series = str(item.get("symbol", "")).strip(), str(item.get("series", "")).strip()
+            symbol, series = str(item.get("symbol") or "").strip(), str(item.get("series", "")).strip()
             ex = _date(str(item.get("exDate", "")), "%d-%b-%Y")
             if not symbol or ex is None or not start <= ex <= end or (series and series not in SERIES_KEEP):
                 continue
@@ -249,15 +263,16 @@ class NseSite:
         ]
 
     # --- requests ------------------------------------------------------------------------------------------------
-    def _csv(self, url: str) -> list[dict[str, str]]:
-        return self._table(url)[1]
-
-    def _table(self, url: str) -> tuple[list[str], list[dict[str, str]]]:
+    def _table(self, url: str, need: Iterable[str]) -> list[dict[str, str]]:
+        """The rows of a CSV; a SourceError when it lacks a column of need (a page served in its place, a renamed column)."""
         payload = self.http.get(url)
         try:
-            return csv_table(payload)
+            header, rows = csv_table(payload)
         except UNREADABLE as e:
             raise SourceError(self.name, f"{url}: not a readable CSV ({type(e).__name__})") from None
+        if lacking := [c for c in need if c not in header]:
+            raise SourceError(self.name, f"{url}: no {', '.join(lacking)} column (header {header[:5]})")
+        return rows
 
     def _json(self, url: str):
         payload = self.http.get(url)
@@ -267,14 +282,15 @@ class NseSite:
             raise SourceError(self.name, f"{url}: answer is not JSON") from None
 
 
-_DEMERGER = re.compile(r"\bde-?merge|\bspin-?off|\bsc?h\w* of arr|\bamalgamation and arrangement", re.I)
+_DEMERGER = re.compile(r"\bde-?merge|\bspin[\s-]?off|\bsc?h\w* of arr|\bamalgamation and arrangement", re.I)
 
 
 def parse_subject(subject: str, face_value: float | None) -> list[tuple[str, float | None]]:
     """(kind, size) pairs from one corporate-action subject: ("dividend", Rs a share), ("split", old / new face value) or
-    ("bonus", (a + b) / b, the first equity bonus). A subject can name several (parts split on "/"); a dividend given only in % of
-    face value uses face_value. A bonus whose own words name preference shares, debentures or the like (_equity_bonus) is no equity
-    bonus and gives nothing. A demerger, a spin-off or a scheme of arrangement (none that hands out preference shares or debentures) gives
+    ("bonus", (a + b) / b, the first equity bonus). A subject can name several (parts split on "/", and each "dividend" of
+    a part has its own amount); a dividend given only in % of face value uses face_value. A bonus whose
+    own words name preference shares, debentures or the like (_equity_bonus) is no equity bonus and gives nothing. A demerger, a
+    spin-off or a scheme of arrangement (none that hands out preference shares or debentures) gives
     ("demerger", None): its size is not in the subject, and one that moved no price is dropped when the store measures it."""
     out: list[tuple[str, float | None]] = []
     if _DEMERGER.search(subject) and not _NON_EQUITY.search(subject):
@@ -293,15 +309,20 @@ def parse_subject(subject: str, face_value: float | None) -> list[tuple[str, flo
     for part in parts:
         if "dividend" not in part.lower():
             continue
-        if m := _AMOUNT.search(part):
-            amount = float(m.group(1))
-        elif face_value and (percent := _percent(part)) is not None:
-            amount = face_value * percent / 100
-        else:
-            continue
-        if 0 < amount < math.inf:
-            out.append(("dividend", amount))
+        told = _BREAKDOWN.sub(" ", part)
+        amounts = [a for clause in re.split("dividend", told, flags=re.I)[1:] if (a := _dividend(clause, face_value)) is not None]
+        for amount in amounts or [_dividend(part, face_value)]:  # else the part's first amount, wherever it stands
+            if amount is not None and 0 < amount < math.inf:
+                out.append(("dividend", amount))
     return out
+
+
+def _dividend(text: str, face_value: float | None) -> float | None:
+    """The first rupee amount in text, else its first percentage of face_value, else None."""
+    if m := _AMOUNT.search(text):
+        return float(m.group(1).replace(",", ""))
+    percent = _percent(text) if face_value else None
+    return None if percent is None else face_value * percent / 100
 
 
 def _equity_bonus(part: str) -> float | None:

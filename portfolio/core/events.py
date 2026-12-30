@@ -108,23 +108,27 @@ def _text(v) -> bool:
     return isinstance(v, str) and bool(v.strip())
 
 
+def _symbol(v) -> bool:
+    return _text(v) and v == v.strip()  # "AAA " would be a second holding
+
+
 # kind -> {field: (check, what it must be)}; fields not listed are allowed (optional extras such as time, bucket, reason)
 _FIELDS = {
-    "Buy": {"ticker": (_text, "a symbol"), "qty": (_count, "a whole number above 0"),
+    "Buy": {"ticker": (_symbol, "a symbol"), "qty": (_count, "a whole number above 0"),
             "price": (lambda v: _num(v) and v >= 0, "a number above 0"),  # 0 only for a contract (checked in validate)
             "charges": (lambda v: _num(v) and v >= 0, "a number of 0 or more"), "cashDelta": (_num, "a number")},
-    "Split": {"ticker": (_text, "a symbol"), "ratio": (lambda v: _pos(v) and v != 1, "a number above 0, not 1")},
-    "Bonus": {"ticker": (_text, "a symbol"), "ratio": (lambda v: _num(v) and v > 1, "a number above 1")},
-    "Demerger": {"ticker": (_text, "a symbol"), "ratio": (lambda v: _num(v) and v > 1, "a number above 1"),
+    "Split": {"ticker": (_symbol, "a symbol"), "ratio": (lambda v: _pos(v) and v != 1, "a number above 0, not 1")},
+    "Bonus": {"ticker": (_symbol, "a symbol"), "ratio": (lambda v: _num(v) and v > 1, "a number above 1")},
+    "Demerger": {"ticker": (_symbol, "a symbol"), "ratio": (lambda v: _num(v) and v > 1, "a number above 1"),
                  "valuePerShare": (lambda v: _num(v) and v >= 0, "a number of 0 or more")},
-    "Dividend": {"ticker": (_text, "a symbol"), "perShare": (_pos, "a number above 0")},
+    "Dividend": {"ticker": (_symbol, "a symbol"), "perShare": (_pos, "a number above 0")},
     "CashFlow": {"type": (lambda v: v in FLOW_TYPES, f"one of {FLOW_TYPES}"), "amount": (_num, "a number")},
-    "Move": {"ticker": (_text, "a symbol"), "qty": (_count, "a whole number above 0"), "to": (lambda v: v in PARTS, f"one of {PARTS}"),
+    "Move": {"ticker": (_symbol, "a symbol"), "qty": (_count, "a whole number above 0"), "to": (lambda v: v in PARTS, f"one of {PARTS}"),
              "closeValue": (lambda v: _num(v) and v >= 0, "a number of 0 or more")},
-    "WriteOff": {"ticker": (_text, "a symbol"), "lastClose": (_pos, "a number above 0"),
+    "WriteOff": {"ticker": (_symbol, "a symbol"), "lastClose": (_pos, "a number above 0"),
                  "haircut": (lambda v: _num(v) and 0 <= v <= 1, "a number from 0 to 1")},
     "Correct": {"target": (_text, "the key of an ESTIMATED sell")},
-    "Intent": {"ticker": (_text, "a symbol"), "side": (lambda v: v in SIDES, f"one of {SIDES}"), "qty": (_count, "a whole number above 0"),
+    "Intent": {"ticker": (_symbol, "a symbol"), "side": (lambda v: v in SIDES, f"one of {SIDES}"), "qty": (_count, "a whole number above 0"),
                "executionDate": (_iso, "an ISO date"), "expires": (_iso, "an ISO date")},
     "GoLive": {"strategy": (_text, "the strategy's name"), "version": (lambda v: v is None or _text(v), "a version or null")},
     "Reverse": {"keys": (lambda v: isinstance(v, (list, tuple)) and bool(v) and all(_text(k) for k in v), "a list of event keys")},
@@ -154,6 +158,8 @@ def validate(e: Event) -> None:
             raise ValueError(f"{where}: {name}: must be {what}, got {e.get(name)!r}")
     if e.kind in ("Buy", "Sell") and e.get("price") == 0 and not is_derivative(e.get("ticker")):  # an option can expire worthless
         raise ValueError(f"{where}: price: must be a number above 0, got 0")
+    if e.kind == "CashFlow" and e.get("type") != "OTHER" and e.get("amount") < 0:  # the type says which way the money goes
+        raise ValueError(f"{where}: amount: must be a number of 0 or more for {e.get('type')}, got {e.get('amount')!r}")
     if e.kind == "CashFlow" and e.part != "strategy":
         raise ValueError(f"{where}: part: cash flows belong to the strategy part (the own part holds no cash)")
     if e.kind == "Move" and e.get("to") == e.part:

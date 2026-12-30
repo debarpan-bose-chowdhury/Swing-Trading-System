@@ -574,3 +574,8 @@ def test_backups_keep_thirty_days_and_always_the_newest(tmp_path):
     assert [p.name for p in (home / "backups").glob("risk_*.sqlite")] == ["risk_2027-06-01.sqlite"]
     with RiskStore.open(home) as restored_from:  # a copy is a whole record that verifies
         assert restored_from.verify() == []
+
+
+def test_a_review_with_nan_is_refused_as_no_json(tmp_path):
+    with RiskStore.open(tmp_path, readonly=False) as store, pytest.raises(ValueError, match="not valid JSON"):
+        store.record_review("live", "2026-12-29", "r1", '{"nav": NaN}')

@@ -8,8 +8,10 @@ or shares but not both, an order is whole positive shares), so a broken section 
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping
 from dataclasses import dataclass, field, fields
+from numbers import Real
 from types import MappingProxyType
 from typing import Literal
 
@@ -193,6 +195,12 @@ class NoTradeBand(_Reduce):
     relative: float = 0.0
     absolute_pct: float = 0.0
     floor_pct: float = 0.0
+
+    def __post_init__(self) -> None:
+        for f in fields(self):
+            v = getattr(self, f.name)
+            if isinstance(v, bool) or not isinstance(v, Real) or not 0 <= v < math.inf:  # NaN would switch the band off unseen
+                raise ValueError(f"NoTradeBand: {f.name} must be a number from 0 (got {v!r})")
 
 
 @dataclass(frozen=True)

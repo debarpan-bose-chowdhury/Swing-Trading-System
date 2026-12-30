@@ -1,6 +1,6 @@
 import pytest
 
-from strategy_sdk import Decision, Exit, ExitPlan, Ranked, RankRow, RunPlan, StrategyCheckFailed, Target, Universe
+from strategy_sdk import Decision, Exit, ExitPlan, NoTradeBand, Ranked, RankRow, RunPlan, StrategyCheckFailed, Target, Universe
 
 
 def test_universe_groups_sorted_and_frozen():
@@ -42,3 +42,10 @@ def test_an_empty_reason_is_text_for_an_empty_universe_only():
         Universe({"AAA": "All"}, empty_reason="x")
     with pytest.raises(ValueError, match="must be text"):
         Universe({}, empty_reason=1)
+
+
+def test_a_band_that_is_no_number_is_refused():
+    assert NoTradeBand(0.2, 0.01, 0).relative == 0.2
+    for bad in (float("nan"), float("inf"), -0.1, "0.1", None, True):
+        with pytest.raises(ValueError, match="NoTradeBand: floor_pct"):
+            NoTradeBand(floor_pct=bad)

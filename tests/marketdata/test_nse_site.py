@@ -10,6 +10,7 @@ import pytest
 from marketdata.core.calendar import Calendar
 from marketdata.core.models import SURV_COLS
 from marketdata.errors import NotPublished, SourceError
+from marketdata.providers.nse_common import number
 from marketdata.providers.nse_site import NseSite, parse_subject
 from tests.marketdata import contract
 from tests.marketdata.nse_fakes import UrlSession, at_ist, fixture, http, zipped
@@ -87,14 +88,17 @@ def test_market_caps_from_the_pr_zip():
 
 def test_market_caps_come_from_the_archive_host():
     """On Beast (22 Dec 2026) the reports named the nsearchives.nseindia.in host for the PR zip, where every download timed out:
-    another nsearchives host is replaced by the archive host every other NSE file comes from; any other address is kept."""
+    another nsearchives host, or one named without encryption, is replaced by the archive host every other NSE file comes from; an address
+    that is not NSE's own, over https, is refused."""
     src, _ = site()
     entry = {"displayName": "Bhavcopy (PR)(zip)", "fileActlName": "PR080724.zip", "tradingDate": "08-Jul-2024"}
     for path, url in [("https://nsearchives.nseindia.in/archives/equities/bhavcopy/pr/", PR_ZIP), (PR_ZIP.rsplit("/", 1)[0], PR_ZIP),
-                      ("http://nsearchives.nseindia.in/pr/", "http://nsearchives.nseindia.in/pr/PR080724.zip"),
-                      ("https://example.com/pr/", "https://example.com/pr/PR080724.zip")]:
+                      ("http://nsearchives.nseindia.com/pr/", "https://nsearchives.nseindia.com/pr/PR080724.zip")]:
         assert src._pr_url([{**entry, "filePath": path}], "2024-07-08") == url
     assert src._pr_url({"PreviousDay": [{**entry, "filePath": "https://x.nseindia.com/a/"}]}, "2024-07-09") == "https://x.nseindia.com/a/PR080724.zip"
+    for path in ("https://example.com/pr/", "http://x.nseindia.com/a/", "https://nsearchives.nseindia.com@example.com/", "https://evilnseindia.com/"):
+        with pytest.raises(SourceError, match="not on NSE's site over https"):
+            src._pr_url([{**entry, "filePath": path}], "2024-07-08")
 
 
 def test_market_caps_take_the_entry_for_the_day_asked():
@@ -345,3 +349,46 @@ def test_parse_subject_is_linear_on_long_subjects():
         start = time.perf_counter()
         assert parse_subject(subject, 10.0) == []
         assert time.perf_counter() - start < 1.0, subject[:20]
+
+
+@pytest.mark.parametrize(("subject", "want"), [
+    ("Dividend - Rs 1,100 Per Share", [1100.0]),
+    ("Dividend Rs 1,00,000.50", [100000.5]),
+    ("Final Dividend - Rs 5 Per Share And Special Dividend - Rs 10 Per Share", [5.0, 10.0]),
+    ("Final Dividend Rs.5/- Special Dividend Rs.10/-", [5.0, 10.0]),
+    ("Dividend Rs 15 (Interim Dividend Rs 5 And Special Dividend Rs 10)", [15.0]),  # the parts of the 15, not two more
+    ("Interim And Special Dividend - Rs 5", [5.0]),
+    ("Rs 5 Dividend", [5.0]),
+])
+def test_every_dividend_of_a_subject_is_read_whole(subject, want):
+    """Suite 4: "Rs 1,100" was read as Rs 1, and the second dividend of a line was lost."""
+    assert parse_subject(subject, 10.0) == [("dividend", x) for x in want]
+
+
+def test_a_spin_off_written_apart_is_a_demerger():
+    assert parse_subject("Spin Off", 10.0) == [("demerger", None)]
+
+
+@pytest.mark.parametrize(("url", "answer", "ask"), [
+    *[(EQUITY_L, a, lambda s: s.instruments("2024-07-08"))
+      for a in (b"<html>Access Denied</html>", b"", b"SYMBOL,SECURITY SERIES\nAAA,EQ\n", b"SYMBOL,SERIES\n")],
+    *[(ACTIONS, json.dumps(a).encode(), lambda s: s.actions("2024-07-08", "2024-07-31", None))
+      for a in ({}, "none", {"data": None}, ["AAA"], [{"symbol": "AAA", "series": "EQ", "subject": "Bonus 1:1", "exDate": "2024-07-09"}])],
+    *[(REPORTS, json.dumps(a).encode(), lambda s: s.caps("2024-07-08"))
+      for a in (None, [{"displayName": "Bhavcopy (PR)(zip)", "filePath": 5, "fileActlName": "PR080724.zip"}])],
+    (HOLIDAYS_2020, b'{"CM": ["25-Dec-2020"]}', lambda s: s.holidays(2020)),
+])
+def test_an_answer_of_another_shape_is_refused_not_read_as_nothing(url, answer, ask):
+    """Suite 4: a page, a renamed column or an answer without its data read as "no stocks" or "no actions", or crashed."""
+    with pytest.raises(SourceError):
+        ask(site({url: answer})[0])
+
+
+def test_no_actions_are_no_error_and_an_action_without_a_name_is_left_out():
+    bonus = {"symbol": "AAA", "series": "EQ", "subject": "Bonus 1:1", "exDate": "09-Jul-2024"}
+    for answer, want in (([], []), ({"data": []}, []), ([bonus, {**bonus, "symbol": None}], ["AAA"])):
+        assert [a.symbol for a in site({ACTIONS: json.dumps(answer).encode()})[0].actions("2024-07-08", "2024-07-31", None)] == want
+
+
+def test_number_reads_no_nan_and_no_infinity():
+    assert [number(x) for x in ("1,234.5", "5%", "nan", "inf", "-", "")] == [1234.5, 5.0, None, None, None, None]

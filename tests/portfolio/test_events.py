@@ -107,3 +107,13 @@ def test_cross_field_rules():
         validate(ev(cashDelta=5.0))
     validate(Event("live", "strategy", "2026-01-05", "Sell", "s", {"ticker": "A", "qty": 1, "price": 1.0, "charges": 20.0, "cashDelta": -19.0},
                    "FILL"))  # a tiny sale's charges may exceed its value
+
+
+def test_a_name_with_a_space_round_it_and_money_against_its_type_are_refused():
+    with pytest.raises(ValueError, match="ticker"):
+        validate(Event("live", "strategy", "2026-12-29", "Dividend", "D", {"ticker": "AAA ", "perShare": 1.0}))
+    flow = lambda kind, amount: Event("live", "strategy", "2026-12-29", "CashFlow", "C", {"type": kind, "amount": amount})
+    for kind in ("OPENING", "DEPOSIT", "WITHDRAWAL"):
+        with pytest.raises(ValueError, match="amount"):
+            validate(flow(kind, -5.0))
+    validate(flow("OTHER", -5.0))  # a charge or a correction, either way

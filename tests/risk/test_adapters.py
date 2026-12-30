@@ -170,7 +170,7 @@ def test_facts_for_leaves_a_given_store_open(record, md):
 
 
 def test_a_holding_suspended_for_months_is_valued_at_its_last_close(tmp_path, md, fake):
-    """S10 last traded 120 days ago, outside the ADV window: its NAV is its last traded close, never its average cost."""
+    """S10 last traded 120 days ago, outside the ADV window: its NAV is its last traded close, never its average cost, and it has no close today."""
     home = tmp_path / "halted"
     with open_portfolio("live", home, readonly=False) as p:
         p.record([Event("live", "strategy", "2026-05-04", "CashFlow", "OPEN", {"type": "OPENING", "amount": 50_000.0}, "MANUAL"),
@@ -182,7 +182,8 @@ def test_a_holding_suspended_for_months_is_valued_at_its_last_close(tmp_path, md
     assert (pd.Timestamp(LAST) - pd.Timestamp(last_day)).days >= 120 and last_close != 1.0
     f = facts(home, md, candidates=())
     assert f.nav == pytest.approx(49_996.0 + 4 * last_close)
-    assert [(h.ticker, h.close) for h in f.holdings] == [("S10", None)] and "S10" not in f.adv_value
+    assert [(h.ticker, h.close) for h in f.holdings] == [("S10", None)] and "S10" not in f.closes
+    assert f.adv_value["S10"] > 0  # its last traded days, however old, as the backtest counts them
 
 
 def test_facts_for_opens_the_store_at_marketdata_home_by_default(record, md, md_home, monkeypatch):
@@ -227,3 +228,12 @@ def test_unknown_symbols_are_those_the_store_never_listed(md_home, monkeypatch):
     monkeypatch.setattr(market, "open_market", lambda: (_ for _ in ()).throw(FileNotFoundError("no store")))
     with pytest.raises(market.Refused, match=r"the market data store does not open \(FileNotFoundError\): the symbols were not checked"):
         market.unknown_symbols(["S01"])
+
+
+def test_adv_looks_back_as_far_as_it_needs_like_the_backtest():
+    """Suite 4: a stock back after eight months without a trade had its ADV over its few new days alone."""
+    rows = [("AAA", f"2026-04-{d:02d}", 100.0, 10) for d in range(1, 21)] + [("AAA", "2026-12-29", 100.0, 90)]
+    bars = pd.DataFrame(rows, columns=["symbol", "date", "close", "volume"])
+    view = type("View", (), {"bars": lambda self, names, start, end, adjust: bars[(bars.date >= (start or "")) & (bars.date <= end)]})()
+    got = market.prices(view, ["AAA"], "2026-12-29", 20)
+    assert (got.adv_value["AAA"], got.closes["AAA"], got.last["AAA"]) == (1000.0, 100.0, 100.0)

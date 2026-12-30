@@ -21,6 +21,7 @@ gives tick sizes in paise; Instrument.tick_size is in rupees.
 import base64
 import hmac
 import json
+import math
 import os
 import struct
 import time
@@ -155,7 +156,7 @@ class SmartApi:
         """BAR_COLS for an index named as the scrip master's AMXIDX rows name it (case and spacing ignored), e.g. NIFTY 50, SENSEX."""
         want = _norm(name)
         for row in self._scrip_rows():
-            if row.get("instrumenttype") == "AMXIDX" and _norm(str(row.get("symbol", ""))) == want:
+            if row.get("instrumenttype") == "AMXIDX" and row.get("token") and _norm(str(row.get("symbol", ""))) == want:
                 return self._candles(name, row.get("exch_seg", "NSE"), str(row["token"]), start, end)
         return _empty()
 
@@ -277,7 +278,10 @@ class SmartApi:
             stop = min(first + timedelta(days=CHUNK_DAYS - 1), last)
             body = {"exchange": exchange, "symboltoken": token, "interval": "ONE_DAY",
                     "fromdate": f"{first.isoformat()} 00:00", "todate": f"{stop.isoformat()} 23:59"}
-            rows.extend(self._post(CANDLES, body) or [])
+            got = self._post(CANDLES, body) or []
+            if not isinstance(got, list):
+                raise SourceError(NAME, f"candles unreadable for {symbol}: a {type(got).__name__}")
+            rows.extend(got)
             first = stop + timedelta(days=1)
         if not rows:
             return _empty()
@@ -322,12 +326,12 @@ class SmartApi:
 def _int(value: object) -> int | None:
     try:
         return int(float(value))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
 
 
 def _paise(value: object) -> float | None:
     try:
-        return round(float(value) / 100, 4) if float(value) > 0 else None
+        return round(float(value) / 100, 4) if 0 < float(value) < math.inf else None
     except (TypeError, ValueError):
         return None

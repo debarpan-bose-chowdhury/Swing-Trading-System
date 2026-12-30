@@ -29,6 +29,7 @@ import math
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from datetime import date
 from pathlib import Path
 
 from strategy_sdk.core.errors import StateInvalid
@@ -40,7 +41,6 @@ SCHEMA = 1
 ENCODING = "utf-8"
 PORTFOLIO = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,99}")  # a file name on every system: no separators, no leading dot
 KEYS = {"schema", "portfolio", "strategy", "label", "version", "day", "before", "after", "stopsBefore", "stops"}
-DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 
 @dataclass(frozen=True)
@@ -61,10 +61,14 @@ class StateStore:
     def path(self, portfolio: str) -> Path:
         if not (isinstance(portfolio, str) and PORTFOLIO.fullmatch(portfolio)):
             raise StateInvalid(f"portfolio name {portfolio!r}: letters, digits, _ . - only, starting with a letter or digit")
+        other = next((p for p in self.folder.glob("*.json") if p.stem != portfolio and p.stem.lower() == portfolio.lower()), None)
+        if other is not None:  # Windows keeps one file for both, so each would overwrite the other's memory
+            raise StateInvalid(f"portfolio name {portfolio!r}: {other} is the memory of {other.stem!r}, which differs only in capitals")
         return self.folder / f"{portfolio}.json"
 
     def load(self, portfolio: str, strategy: str, label: str, version: str, day: str) -> Saved:
         """The memory portfolio's strategy (its account entry label, at version) starts day with (the module text's rules)."""
+        _iso(day)
         path = self.path(portfolio)
         if not path.exists():
             return Saved(note="STATE_NEW")
@@ -85,8 +89,7 @@ class StateStore:
              stops_before: Mapping[str, float], stops: Mapping[str, float]) -> Path:
         """Writes the day's memory: before (what the day started from, as load gave it) and after (ctx.state after the session), with
         the stops before and after. Every value is checked as ctx.state checks it."""
-        if not (isinstance(day, str) and DAY.fullmatch(day)):
-            raise StateInvalid(f"day {day!r}: an ISO date (YYYY-MM-DD)")
+        _iso(day)
         doc = {"schema": SCHEMA, "portfolio": portfolio, "strategy": strategy, "label": label, "version": version, "day": day,
                "before": StrategyState(dict(before)).snapshot(), "after": StrategyState(dict(after)).snapshot(),
                "stopsBefore": _stops(stops_before, "stopsBefore"), "stops": _stops(stops, "stops")}
@@ -104,7 +107,7 @@ class StateStore:
         if not isinstance(doc, dict) or set(doc) != KEYS or type(doc["schema"]) is not int or doc["schema"] != SCHEMA:
             got = sorted(doc) if isinstance(doc, dict) else type(doc).__name__
             raise StateInvalid(f"{path}: not a saved strategy memory (schema {SCHEMA} with {', '.join(sorted(KEYS))}; got {got})")
-        if not (isinstance(doc["day"], str) and DAY.fullmatch(doc["day"])) or not all(isinstance(doc[k], str) for k in ("strategy", "label", "version")):
+        if not _is_iso(doc["day"]) or not all(isinstance(doc[k], str) for k in ("strategy", "label", "version")):
             raise StateInvalid(f"{path}: day must be an ISO date, and strategy, label and version text")
         for key in ("before", "after"):
             if not isinstance(doc[key], dict):
@@ -115,6 +118,18 @@ class StateStore:
             except StateInvalid as e:
                 raise StateInvalid(f"{path}: {e}") from None
         return doc
+
+
+def _is_iso(day: object) -> bool:
+    try:
+        return isinstance(day, str) and date.fromisoformat(day).isoformat() == day
+    except ValueError:
+        return False
+
+
+def _iso(day: object) -> None:
+    if not _is_iso(day):
+        raise StateInvalid(f"day {day!r}: an ISO date (YYYY-MM-DD)")
 
 
 def _stops(stops: object, what: str) -> dict[str, float]:

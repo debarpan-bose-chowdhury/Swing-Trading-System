@@ -19,5 +19,5 @@ def google(claim: Claim) -> list[Item]:
     query = f'"{search_name(claim)}" share after:{start} before:{end + timedelta(days=1)}'
     reply = web.get(URL + urlencode({"q": query, "hl": "en-IN", "gl": "IN", "ceid": "IN:en"}), PAUSE_SECONDS)
     day = lambda i: parsedate_to_datetime(i.findtext("pubDate")).date().isoformat()
-    return [Item(day(i), i.findtext("title") or "", i.findtext("source") or "unnamed", i.findtext("link") or "")
-            for i in ET.fromstring(reply.content).iter("item")]
+    item = lambda i: Item(day(i), i.findtext("title") or "", i.findtext("source") or "unnamed", i.findtext("link") or "")
+    return web.readable(ET.fromstring(reply.content).iter("item"), item)

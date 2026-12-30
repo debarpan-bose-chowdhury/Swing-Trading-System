@@ -2,6 +2,7 @@
 
 import csv
 import io
+import math
 import zipfile
 import zlib
 from collections.abc import Callable
@@ -57,9 +58,10 @@ def csv_rows(payload: bytes) -> list[dict[str, str]]:
 
 
 def number(text: str) -> float | None:
-    """A number from NSE text ("1,234.5", "5%"), or None for "-", "" or words."""
+    """A number from NSE text ("1,234.5", "5%"), or None for "-", "", words, "nan" or "inf"."""
     try:
-        return float(text.replace(",", "").replace("%", "").strip())
+        value = float(text.replace(",", "").replace("%", "").strip())
     except ValueError:
         return None
+    return value if math.isfinite(value) else None
 
