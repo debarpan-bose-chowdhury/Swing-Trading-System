@@ -127,6 +127,9 @@ A new angle: one wrong value at a time in each settings file, broken files, inpu
 | S3-ENA-002 | `app run --forc` was taken as `--force`. No command guesses a cut option now. |
 | S3-NWA-001 | `news verify` did not name the bad day. |
 
+The rerun on the fixed code passed all but S3-EVF-007, whose own test file was wrong: the evaluator takes a block whole, and the case gave one
+key of `pass`. The case is corrected.
+
 ## Checks with no finding
 
 - All 11 locks: every package comes from PyPI, every file has a hash, and `uv lock --check` passes for each.

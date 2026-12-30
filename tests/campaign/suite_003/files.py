@@ -14,7 +14,7 @@ from tests.campaign.suite_002.ask import Raises, Row, table
 READERS = {
     "MD": ("marketdata", "marketdata", {"breaker": {"tripAfter": 4}}, "from marketdata.config import load_config\nr = load_config(f, {})['breaker']['tripAfter']", 4),
     "PF": ("portfolio", "portfolio", {"actionGraceDays": 4}, "from portfolio.config import load_config\nr = load_config(f, {})['actionGraceDays']", 4),
-    "EV": ("evaluator", "evaluator", {"pass": {"windowYears": 4}}, "from evaluator import config\nr = config.load({'EVALUATOR_CONFIG': str(f)})['pass']['windowYears']", 4),
+    "EV": ("evaluator", "evaluator", {"pass": {"windowYears": 4, "stepYears": 1, "windowPassShare": 0.6}}, "from evaluator import config\nr = config.load({'EVALUATOR_CONFIG': str(f)})['pass']['windowYears']", 4),
     "HL": ("health", "health", json.loads((REPO / "health/config.json").read_text(encoding="utf-8")), "from health import config\nr = len(config.load(f).layers) > 5", True),
     "HPO": ("hpo", "hpo", {"name": "suite_three", "strategy": "simple", "params": {"top_n": {}}, "tries": 4}, "from hpo.core.study import load_study\nr = load_study(f).tries", 4),
     "BT": ("backtest", "backtest", {"capital": {"inr": 400000}}, "os.chdir(sys.path[0])\nfrom backtest import config\nc = config.load(sections=())\nos.chdir(f.parent)\nr = config.apply_overlay(c, str(f))['capital']['inr']", 400000),
