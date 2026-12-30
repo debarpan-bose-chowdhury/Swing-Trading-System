@@ -19,6 +19,7 @@ from hpo.core.space import is_int, is_real
 MAX_PARAMS = 8
 MAX_TRIES = 200
 MAX_WORKERS = 32
+MAX_SEED = 2**32 - 1  # the most the samplers' random generator takes
 SAMPLERS = tuple(_SAMPLER_REGISTRY)
 
 _NAME = re.compile(r"[a-z0-9_]+")
@@ -58,7 +59,7 @@ def _int(data: dict, key: str, default: int | None, low: int, high: int | None =
 
 def _text(data: dict, key: str) -> str:
     value = data[key]
-    if not isinstance(value, str) or not value:
+    if not isinstance(value, str) or not value.strip():
         raise StudyError(f"{key}: must be a non-empty string (got {value!r})")
     return value
 
@@ -138,10 +139,12 @@ def load_study(path) -> StudySpec:
         raise StudyError(f"{path}: a study file must be inside the working directory ({base})")
     path = Path(full)
     try:
-        with open(full, encoding="utf-8") as f:
+        with open(full, "rb") as f:  # bytes: json reads a byte order mark (Notepad's) too
             data = loads_unique(f.read())
     except DuplicateName as error:
         raise StudyError(f"{path}: the name {error.args[0]!r} appears twice in one object") from None
+    except RecursionError:
+        raise StudyError(f"{path}: can't read the study file (nested too deeply)") from None
     except (OSError, ValueError) as error:
         raise StudyError(f"{path}: can't read the study file ({error})") from error
     if not isinstance(data, dict):
@@ -161,7 +164,7 @@ def load_study(path) -> StudySpec:
         caps=_caps(data),
         sampler=_choice(data, "sampler", "tpe", SAMPLERS),
         tries=_int(data, "tries", None, 1, MAX_TRIES),
-        seed=_int(data, "seed", 0, 0),
+        seed=_int(data, "seed", 0, 0, MAX_SEED),
         workers=_int(data, "workers", 1, 1, MAX_WORKERS),
         engine=_name(data, "engine") if "engine" in data else None,
     )

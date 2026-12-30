@@ -59,14 +59,14 @@ setx PORTFOLIO_HOME D:\Portfolio
 | `seedFile` | null: `seed_positions.csv` in the home | Holdings you had before the record started; read on the first sync only. Your own money data, so it lives outside the repository |
 | `cashFlowsFile` | null: `cash_flows.csv` in the home | Opening cash, deposits and withdrawals (outside the repository, like the seed) |
 | `costsFile` | `portfolio/config/costs.json` | The cost model (its `costs` block; the backtest and the Engine ask `portfolio.api.cost_model` for it) NSE delivery charges come from, and the brokerage, SEBI, GST and DP every segment uses |
-| `segmentCosts` | Angel One's rates of 22 Dec 2026 | What differs for BSE delivery, intraday, futures, options, currency and commodities: exchange charge by exchange, STT or CTT, stamp duty, IPFT, and brokerage `equity` (the costs block's percentage model) or `flat` (₹20 an order). Update `asOf` when you change them |
-| `ignoreSymbols` | [] | Tickers always routed to your own part |
+| `segmentCosts` | Angel One's rates of 22 Dec 2026 | What differs for BSE delivery, intraday, futures, options, currency and commodities: exchange charge by exchange, STT or CTT, stamp duty, IPFT, and brokerage `equity` (the costs block's percentage model) or `flat` (₹20 an order). Every rate is a fraction of turnover, at most 0.01 (1%), so a rate typed in percent is refused. Update `asOf` when you change them |
+| `ignoreSymbols` | [] | Tickers always routed to your own part, in capitals |
 | `observedQtyFields` | ["quantity"] | Which holdings fields count as held shares |
 | `snapshotRetentionDays`, `backupRetentionDays` | 90, 30 | How long raw replies and backups are kept |
 | `actionGraceDays` | 10 | Calendar days a split or bonus may take to reach Angel One or the store before the sync acts (section 9) |
-| `syncAfter` | "15:45" | The scheduled sync does nothing before this time (IST): the day's tradebook is not final before the close |
+| `syncAfter` | "15:45" | The scheduled sync does nothing before this time (IST): the day's tradebook is not final before the close, so a time before 15:30 is refused |
 | `mail` | placeholders, no recipients | Where the sync's digest goes: `smtpHost`, `smtpPort`, `sender`, `recipients` (set them in your overlay; `SMTP_USER` and `SMTP_PASSWORD` come from the environment) |
-| `broker` | Angel One settings | Timeouts, retries, call gap and client IP fields; never secrets |
+| `broker` | Angel One settings | Timeouts, retries (`maxRetries` at most 10), log-in tries (`loginAttempts` at most 5: Angel One locks a log-in that keeps failing), call gap and client IP fields; never secrets |
 
 A relative path is read from the repository folder. A file the settings name must be inside the repository, the record's
 home or the folder of your `PORTFOLIO_CONFIG` file; anywhere else is refused by name. Secrets are never in the settings: the `ANGEL_*` values come from the
@@ -157,7 +157,7 @@ name, so add a new row instead. A bad number, date or column is refused naming t
 |---|---|---|
 | `cash_flows.csv` (in the home) | date, type, amount_inr, note | `OPENING` (exactly one), `DEPOSIT`, `WITHDRAWAL`, `OTHER` move the strategy part's cash. Dividends are no longer typed here: they come from the market data store. A row dated before `OPENING` is refused (the opening cash holds that money). A `WITHDRAWAL` above the strategy's cash, after the day's trades and the file's other rows, is left out with a line and read again next sync |
 | `seed_positions.csv` (in the home) | ticker, qty, entry_date, entry_price, part | First sync only |
-| `<home>\inputs\moves.csv` | date, ticker, qty, to | Moves shares to the other part (`strategy` or `own`), keeping their dates and cost; no cash moves. The date values the shares; one before they were bought is refused |
+| `<home>\inputs\moves.csv` | date, ticker, qty, to | Moves shares to the other part (`strategy` or `own`), keeping their dates and cost; no cash moves. The date values the shares; one before they were bought is refused, and so is the same row twice (put both moves in one row) |
 | `<home>\inputs\corrections.csv` | trade_id, exit_price, exit_date | Fixes an ESTIMATED trade with the real price and date (trade_id as `journal.csv` shows it; for a short closed at expiry, the buy-back price) |
 | `<home>\inputs\notes.csv` | trade_id, notes, reason, tags | Your notes, shown in `journal.csv`; they change nothing in the record |
 

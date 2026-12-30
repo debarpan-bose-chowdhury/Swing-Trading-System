@@ -28,6 +28,8 @@ def test_a_cost_typed_in_percent_or_out_of_reach_is_refused_naming_it():
         with pytest.raises(ValueError, match=re.escape(part)):
             charges.check_costs(costs, "costs.json")
     charges.check_costs(bad(slippageBpsPerSide={"LargeCap": 0, "MidCap": 500, "SmallCap": 1000}, brokerage={"flatInr": 0, "pct": 0, "minInr": 0}), "x")
+    with pytest.raises(ValueError, match="slippageBpsPerSide.Largecap: no such size group"):  # beside the right one it would do nothing
+        charges.check_costs(bad(slippageBpsPerSide={**COSTS["slippageBpsPerSide"], "Largecap": 10}), "x", ["LargeCap", "MidCap", "SmallCap"])
 
 
 class KnownValues(unittest.TestCase):

@@ -446,6 +446,8 @@ def apply_overlay(cfg: dict, path: str | list[str] | None) -> dict:
     have is refused naming the file, and so is a file outside the working directory and the repository."""
     for p in [path] if isinstance(path, str) else path or []:
         over = read_json_inside(p, os.getcwd(), REPO_ROOT)
+        if not isinstance(over, dict):
+            raise ValueError(f"{p}: must hold an object of settings, got a {type(over).__name__}")
         if bad := unknown_key(_schema(cfg), over):
             raise ValueError(f"{p}: {bad}: unknown key")
         cfg = deep_merge(cfg, over)

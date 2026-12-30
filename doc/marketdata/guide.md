@@ -283,7 +283,13 @@ backtest and HPO.
 
 The packaged defaults are `marketdata\config.json`. To change them, write a JSON file with only the keys you change, outside
 the repo, and set `MARKETDATA_CONFIG` to its full path. An unknown key, or a source name in a `sources.<data set>.order` that no
-source has (`nse_file` for `nse_files`), is refused (exit 1) so a typo can't be ignored.
+source has (`nse_file` for `nse_files`), is refused (exit 1) so a typo can't be ignored. So is a value that can't be meant, by its key:
+
+- an order that is empty, names a source twice, or names one that does not have the data (`yahoo` has no holidays)
+- null for a block or a list; a date that is not `YYYY-MM-DD`; an index named twice; a mail address without `@`
+- `lock.readerWaitSeconds` over 3600 or `lock.staleAfterHours` not above 0
+- `quality.maxJumpWithoutAction` outside 0.01 to 1, `quality.rejectShareRollback` outside 0 to 1, and a count below 1
+- a source's `limits` with a rate of 0, less than one symbol a call, or an hourly budget of 0 (null means no budget)
 
 The mail block, for example:
 
@@ -296,8 +302,8 @@ The mail block, for example:
 `liveBuckets` holds the Large, Mid and Small cap rules (`minInceptionDays`, and `capBuckets` of `name`, `minMarketCap` in rupees and
 `topN`, highest first). The Engine's universe, the risk manager's per-bucket limits and the backtest's band sizes all read them
 through `marketdata.api` (`live_bucket_rules`, `MarketData.universe("live")`), so one change moves all three. They moved here from
-the Engine's `app/config/config.json` filter block on 28 Dec 2026, values unchanged; a bad bucket (topN 0, a repeated name, an
-empty list) fails the config load, naming the file and the key.
+the Engine's `app/config/config.json` filter block on 28 Dec 2026, values unchanged; a bad bucket (topN 0, a repeated name or
+`minMarketCap`, an empty list) fails the config load, naming the file and the key.
 
 ### Change the source order
 

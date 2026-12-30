@@ -161,6 +161,13 @@ class UnknownKeys(unittest.TestCase):
                                         "costs": {"slippageBpsPerSide": {"LargeCap": 1}}}))
             config.validate(config.apply_overlay(cfg(), str(path)))  # a setting the strategy lacks is refused when it loads
 
+    def test_an_overlay_that_holds_a_list_is_refused(self):
+        with tempfile.TemporaryDirectory(dir=".") as tmp:
+            path = Path(tmp, "list.json")
+            path.write_text("[]", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "list.json: must hold an object of settings, got a list"):
+                config.apply_overlay(cfg(), str(path))
+
     def test_an_overlay_outside_the_working_directory_and_the_repository_is_refused(self):
         with tempfile.TemporaryDirectory() as elsewhere:
             path = Path(elsewhere, "over.json")

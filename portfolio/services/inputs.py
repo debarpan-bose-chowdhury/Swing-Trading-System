@@ -56,6 +56,8 @@ def _rows(path: Path, cols: tuple[str, ...], optional: tuple[str, ...] = ()) -> 
         raise ValueError(f"{path}: missing column(s) {missing}; the header is {','.join(cols + optional)}")
     if unknown := [h for h in header if h not in cols + optional]:
         raise ValueError(f"{path}: unknown column(s) {unknown}; the header is {','.join(cols + optional)}")
+    if twice := sorted({h for h in header if header.count(h) > 1}):
+        raise ValueError(f"{path}: column(s) {twice} given twice; the header is {','.join(cols + optional)}")
     reader.fieldnames = header
     out = []
     for n, row in enumerate(reader, start=2):
@@ -222,6 +224,8 @@ def read_moves(path: Path, book: Book, close: Callable[[str, str], float | None]
         day = _day(path, n, "date", r["date"], today)
         qty = int(_number(path, n, "qty", r["qty"], whole=True))
         key = _key("MOVE", r, MOVE_COLS)
+        if key in keys:
+            raise ValueError(f"{path}: row {n}: the same row twice; put both moves in one row")
         keys.add(key)
         if key in imported:
             continue

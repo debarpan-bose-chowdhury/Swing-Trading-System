@@ -295,8 +295,8 @@ def test_config_refuses_an_unknown_source_in_an_order_and_index_aliases_of_the_w
     indexAliases had no shape check."""
     extra = tmp_path / "mine.json"
     known = "nse_files, nse_site, smartapi, yahoo, niftyindices"
-    for dataset in ("dailyBars", "totalReturn"):
-        extra.write_text(json.dumps({"sources": {dataset: {"order": ["yahoo", "nse_file"]}}}), encoding="utf-8")
+    for dataset, real in (("dailyBars", "yahoo"), ("totalReturn", "niftyindices")):
+        extra.write_text(json.dumps({"sources": {dataset: {"order": [real, "nse_file"]}}}), encoding="utf-8")
         with pytest.raises(ValueError, match=f"^{re.escape(str(extra))}: sources.{dataset}.order: unknown source 'nse_file' \\(known: {known}\\)$"):
             load_config(extra, env={})
     extra.write_text(json.dumps({"sources": {"contractMaster": {"order": ["nse_fno"], "chosen": False}}}), encoding="utf-8")

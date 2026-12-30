@@ -74,6 +74,8 @@ def check_live_rules(rules: object, where: str) -> list[str]:
             raise ValueError(f"{at}.name={b.get('name')!r}: must be text, and each bucket's its own")
         if not num(b.get("minMarketCap")):
             raise ValueError(f"{at}.minMarketCap={b.get('minMarketCap')!r}: must be a number of rupees of 0 or more")
+        if b["minMarketCap"] in [other["minMarketCap"] for other in buckets[:i]]:
+            raise ValueError(f"{at}.minMarketCap={b['minMarketCap']!r}: another bucket has the same floor, so one of them would stay empty")
         if not (isinstance(b.get("topN"), int) and not isinstance(b["topN"], bool) and b["topN"] >= 1):
             raise ValueError(f"{at}.topN={b.get('topN')!r}: must be an integer of 1 or more (leave the bucket out to hold none of it)")
         names.append(b["name"])

@@ -16,6 +16,9 @@ class Unavailable(Exception):
 
 
 class _Parser(argparse.ArgumentParser):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, allow_abbrev=False, **kwargs)  # a cut or misspelt option (--forc) is refused, never guessed
+
     def error(self, message: str) -> NoReturn:
         """A usage error: the usage and the message on stderr, then exit 1 (argparse's own 2 means busy here)."""
         self.print_usage(sys.stderr)

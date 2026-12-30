@@ -63,6 +63,9 @@ class UsageError(Exception):
 
 
 class Parser(argparse.ArgumentParser):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, allow_abbrev=False, **kwargs)  # a cut or misspelt option (--forc) is refused, never guessed
+
     def error(self, message: str) -> NoReturn:
         """A usage error: raised as UsageError (exit 1), never argparse's exit 2."""
         raise UsageError(f"{self.prog}: {message}")

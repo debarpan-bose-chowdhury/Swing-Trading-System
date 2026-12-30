@@ -62,7 +62,8 @@ def test_old_items_and_other_companies_are_not_read():
     assert judge(VEDL, items).kind is None
 
 
-@pytest.mark.parametrize("bad", [("", "2026-01-05", 2.0), ("A", "2026-1-5", 2.0), ("A", "2026-01-05", 0.0), ("A", "2026-01-05", float("inf"))])
+@pytest.mark.parametrize("bad", [("", "2026-01-05", 2.0), ("A", "2026-1-5", 2.0), ("A", "2026-13-01", 2.0),
+                                 ("A", "2026-01-05", 0.0), ("A", "2026-01-05", float("inf"))])
 def test_a_bad_claim_is_refused(bad):
-    with pytest.raises(ValueError, match=r"claim|isoformat|month"):
+    with pytest.raises(ValueError, match="a claim needs .*" + (bad[1] if bad[0] else "")):
         Claim(bad[0], None, *bad[1:])

@@ -95,6 +95,8 @@ def test_study_full(tmp_path):
         ({"name": ""}, "name"),
         ({"strategy": ""}, "strategy"),
         ({"strategy": 3}, "strategy"),
+        ({"strategy": "  "}, "strategy"),
+        ({"seed": 2**32}, "seed"),
         ({"overlays": "pit_0.json"}, "overlays"),
         ({"overlays": [""]}, "overlays"),
         ({"engine": "Swing"}, "engine"),
@@ -106,6 +108,14 @@ def test_study_full(tmp_path):
 def test_study_refusals(tmp_path, change, field):
     with pytest.raises(StudyError, match=field.replace(".", r"\.")):
         load_study(_write(tmp_path, {**BASE, **change}))
+
+
+def test_a_byte_order_mark_is_read_and_deep_nesting_is_refused(tmp_path):
+    (tmp_path / "bom.json").write_bytes(b"\xef\xbb\xbf" + json.dumps(BASE).encode())  # as Notepad saves it
+    assert load_study("bom.json").name == BASE["name"]
+    (tmp_path / "deep.json").write_text("[" * 100_000, encoding="utf-8")
+    with pytest.raises(StudyError, match="deep.json: can't read the study file .nested too deeply"):
+        load_study("deep.json")
 
 
 @pytest.mark.parametrize("missing", ["name", "strategy", "params", "tries"])

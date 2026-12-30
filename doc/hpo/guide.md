@@ -70,7 +70,7 @@ a strategy's settings.
 | `goal` | no | What to aim for (table below). Default `windows.medianExcess`. |
 | `caps` | no | Limits on metrics, for example `{"postTax.maxDrawdown": {"min": -0.35}}`. A try that breaks a cap scores worst. |
 | `sampler` | no | How the next settings are picked: `tpe` (default; learns from earlier tries which areas score well), `random`, `grid` (tries every grid point once, in an order shuffled by the seed; refused when a float setting has no step or the grid has more than 100,000 points) or `cmaes` (a search that shifts and reshapes around the best tries; it samples from the first batch, and from 10 finished tries on each batch starts from the best tenth of them). |
-| `seed` | no | A whole number, default 0. The same seed gives the same tries. |
+| `seed` | no | A whole number up to 4294967295, default 0. The same seed gives the same tries. |
 | `workers` | no | How many backtests run at once, default 1, at most 32. Use 8 on Beast. On a PC with fewer CPUs a batch still holds `workers` tries (so the tries don't depend on the PC), but they run on one process per CPU. |
 | `engine` | no | The backtest engine that runs the study, default `swing` (this repo's `backtest/run.py`). Section 14 adds one. |
 
