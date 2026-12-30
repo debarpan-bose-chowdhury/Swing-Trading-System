@@ -245,4 +245,5 @@ def test_a_halted_session_logged_missing_is_asked_again_and_its_short_file_store
         monkeypatch.setattr(module, "HALTED_SESSIONS", (halted,))
     cfg["sources"]["dailyBars"]["order"] = ["nse_files"]
     run_backfill(cfg, "2026-11-02", None, src, store, now=ist(LAST), env={})
-    assert len(store.bars(None, halted, halted)) == 6 and store.bars(None, short, short).empty
+    stocks = {day: [s for s in store.bars(None, day, day).symbol if not s.startswith("NIFTY")] for day in (halted, short)}  # an index keeps its row
+    assert len(stocks[halted]) == 6 and not stocks[short]
