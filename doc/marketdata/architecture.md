@@ -133,6 +133,7 @@ Rows are checked before anything is stored (`core/validate.py`, config `quality`
 
 - Row rules drop a bad row: schema, empty value, OHLC order, duplicate in the batch, a non-trading day, a price of 0 or less.
 - A jump of more than `maxJumpWithoutAction` (35%) with no action that explains it is a warning, never a rejection.
+  A split, bonus or demerger explains any move; a dividend only the fall its amount accounts for.
 - A whole-market file with fewer than `minStocksPerDay` (1,000) rows is rejected whole, and the next source is asked.
 - A per-stock history fetch with more than `rejectShareRollback` (20%) of its rows rejected is dropped whole.
 - A stock missing from every source on a day gets an `issues` row. No price is made up. The rest of the day lands.

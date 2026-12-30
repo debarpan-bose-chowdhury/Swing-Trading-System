@@ -148,7 +148,8 @@ class ValidationTests(Env):
         self.bad(lambda c: c.update(tax={"rates": {}}), "engine.json: unknown key tax")
 
     def test_gate(self):
-        self.bad(lambda c: c["gate"].update(maxMissingShare=1.5), "gate")
+        for share in (1.5, 1):  # 1: a day without any price would pass
+            self.bad(lambda c, share=share: c["gate"].update(maxMissingShare=share), r"maxMissingShare in \[0, 1\)")
         self.bad(lambda c: c["gate"].update(retryUntil="8am"), "gate")
         self.bad(lambda c: c["gate"].update(maxLedgerLagTradingDays=-1), "gate")
 
@@ -162,6 +163,8 @@ class ValidationTests(Env):
         self.bad(lambda c: c["mail"].update(smtpPort=99999), "mail.smtpPort=99999")
         self.bad(lambda c: c["mail"].update(smtpHost=None), "mail.smtpHost=None")
         self.bad(lambda c: c.pop("mail"), "mail: missing")
+        for change in ({"recipients": ["a@example.com\nBcc: b@example.com"]}, {"sender": "a@example.com\n"}, {"smtpHost": "smtp\r\nhost"}):
+            self.bad(lambda c, change=change: c["mail"].update(change), f"mail.{next(iter(change))}.*on one line")
         cfg = copy.deepcopy(self.cfg)
         cfg["mail"] = {"smtpHost": "smtp.example.com", "smtpPort": 465, "sender": "a@example.com", "recipients": ["b@example.com", "<set later>"]}
         live_common.validate(cfg, "run")
@@ -179,6 +182,14 @@ class ValidationTests(Env):
             write_config(engine)
             with self.subTest(message), tree_config(), self.assertRaisesRegex(ValueError, message):
                 live_common.load_config("run")
+
+    def test_a_key_left_out_of_a_block_or_placeholders_that_is_no_yes_or_no_is_named(self):
+        self.bad(lambda c: c["gate"].pop("index"), "engine.json: missing gate.index")
+        self.bad(lambda c: c["lock"].pop("staleAfterHours"), "engine.json: missing lock.staleAfterHours")
+        self.bad(lambda c: c.update(placeholders="false"), "placeholders must be true or false, got 'false'")
+        cfg = copy.deepcopy(self.cfg)
+        cfg["shadow"].pop("carryOverDays", None)  # the one key with a default
+        live_common.validate(cfg, "run")
 
     def test_engine_home_is_where_the_engine_writes_and_logs(self):
         write_config()

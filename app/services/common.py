@@ -85,6 +85,7 @@ def _num(v, lo: float = 0, hi: float | None = None) -> bool:
 KNOWN_ENGINE = {"placeholders": None, "gate": {"index", "maxMissingShare", "maxLedgerLagTradingDays", "retryUntil"},
                 "shadow": {"enabled", "carryOverDays"}, "signals": {"retentionWeeks"}, "lock": {"staleAfterHours"},
                 "mail": {"smtpHost", "smtpPort", "sender", "recipients"}}
+OPTIONAL_ENGINE = {"shadow.carryOverDays"}  # left out: CARRY_OVER_DAYS
 
 
 def _unknown(cfg: Mapping, known: Mapping) -> list[str]:
@@ -136,13 +137,13 @@ def _check_mail(mail: object) -> None:
     if not isinstance(mail, dict):
         raise ValueError("mail: missing (an object of smtpHost, smtpPort, sender and recipients)")
     for k in ("smtpHost", "sender"):
-        if not isinstance(mail.get(k), str) or not mail[k]:
-            raise ValueError(f"mail.{k}={mail.get(k)!r}: must be text")
+        if not isinstance(mail.get(k), str) or not mail[k] or not mail[k].isprintable():
+            raise ValueError(f"mail.{k}={mail.get(k)!r}: must be text on one line")
     if not _int(mail.get("smtpPort"), 1) or mail["smtpPort"] > 65535:
         raise ValueError(f"mail.smtpPort={mail.get('smtpPort')!r}: must be a port number, 1 to 65535")
     to = mail.get("recipients")
-    if not isinstance(to, list) or not all(isinstance(r, str) and ("@" in r or r.startswith("<")) for r in to):
-        raise ValueError('mail.recipients must be a list of addresses, like ["you@example.com"]')
+    if not isinstance(to, list) or not all(isinstance(r, str) and r.isprintable() and ("@" in r or r.startswith("<")) for r in to):
+        raise ValueError('mail.recipients must be a list of addresses, each on one line, like ["you@example.com"]')
 
 
 def validate(cfg: dict, stage: str) -> None:
@@ -150,12 +151,18 @@ def validate(cfg: dict, stage: str) -> None:
     known = {**KNOWN_ENGINE, "paths": {"risk", "logs"}, "costs": None, "buckets": None}  # the three load_config adds
     if unknown := _unknown(cfg, known):
         raise ValueError(f"engine.json: unknown key {', '.join(unknown)} (a misspelt key is never read as its default)")
+    if missing := [f"{b}.{k}" for b, keys in KNOWN_ENGINE.items() if keys and b != "mail" for k in sorted(keys)
+                   if k not in cfg[b] and f"{b}.{k}" not in OPTIONAL_ENGINE]:
+        raise ValueError(f"engine.json: missing {', '.join(missing)}")
+    if not isinstance(cfg["placeholders"], bool):
+        raise ValueError(f"engine.json: placeholders must be true or false, got {cfg['placeholders']!r}")
     if stage == "run" and cfg["placeholders"]:
         raise ValueError("engine.json still has placeholders: true (its mail block holds example values); replace the example values "
                          "and set it to false")
     g = cfg["gate"]
-    if not (_num(g["maxMissingShare"], 0, 1) and _int(g["maxLedgerLagTradingDays"], 0) and _clock(g["retryUntil"])):
-        raise ValueError("gate: maxMissingShare in [0, 1], maxLedgerLagTradingDays integer, retryUntil a time of day like '08:00'")
+    if not (_num(g["maxMissingShare"], 0, 1) and g["maxMissingShare"] < 1 and _int(g["maxLedgerLagTradingDays"], 0) and _clock(g["retryUntil"])):
+        raise ValueError("gate: maxMissingShare in [0, 1) (at 1 a day without any price would pass), maxLedgerLagTradingDays integer, "
+                         "retryUntil a time of day like '08:00'")
     if g["index"] not in market.INDEX_NAMES:
         raise ValueError(f"gate.index must be one of {sorted(market.INDEX_NAMES)} (the index whose row the gate needs and the NAV row records)")
     if not (isinstance(cfg["shadow"]["enabled"], bool) and _int(cfg["shadow"].get("carryOverDays", CARRY_OVER_DAYS), 0)):

@@ -40,10 +40,10 @@ def send(mail: dict | None, subject: str, body: str, env: Mapping[str, str], smt
     if not to:
         log.info("mail not set; summary not sent")
         return False
-    msg = EmailMessage()
-    msg["Subject"], msg["From"], msg["To"] = subject, mail["sender"], ", ".join(to)
-    msg.set_content(body)
     try:
+        msg = EmailMessage()
+        msg["Subject"], msg["From"], msg["To"] = subject, mail["sender"], ", ".join(to)  # a line break raises
+        msg.set_content(body)
         with (smtp or smtplib.SMTP)(mail["smtpHost"], int(mail.get("smtpPort") or 587), timeout=30) as conn:
             conn.starttls(context=_tls_context())
             if env.get("SMTP_USER"):

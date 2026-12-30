@@ -68,17 +68,40 @@ Asked for by Deba in the same round: after an update that ended without an error
 
 ### The case was wrong, not the system
 
-S1-RK-015, S1-RK-027, S1-RK-040, S1-DATA-046, S1-DATA-063, S1-DATA-064, S1-DATA-065, S1-DATA-066, S1-EN-083, S1-SDK-021.
+S1-PF-047 (it wanted the scheduled task to run from the clone under test), S1-RK-015, S1-RK-027, S1-RK-040, S1-DATA-046, S1-DATA-063, S1-DATA-064, S1-DATA-065, S1-DATA-066, S1-EN-083, S1-SDK-021.
 
 ### Open
 
 | Cases | State |
 |---|---|
 | S1-BT-024, S1-BT-084, S1-PF-053, S1-EX-012 | For Deba to decide: membership look-ahead, a backtest's strategy seeing the other homes, currency-option stamp duty, the tax hold-back's gain in a locked run. |
-| S1-DATA-043, S1-DATA-049, S1-DATA-070 | Data: one doubtful dividend, 34 stored splits the prices don't show, 3 actions learnt late. |
+| S1-DATA-049, S1-DATA-070 | Data: 34 stored splits the prices don't show, 3 actions learnt late. |
 | S1-RK-055 | The strategy's file on Beast had been changed after `accept`; it is restored, and the case runs again. |
-| S1-EN-046, S1-EN-090, S1-HL-027 | The Engine's tasks are not installed yet. |
-| S1-HPO-010, S1-BT-085, S1-DATA-048 | Ran past a time limit on a busy PC: run again alone. |
+| S1-EN-046, S1-EN-090, S1-HL-027 | The Engine's tasks are installed since 2026-12-30: run again. |
+| S1-HPO-008, S1-HPO-010 | The checks of all HPO studies take 296 s, past HPO health's limit, so health fails. For Deba to decide. |
+| S1-BT-085 | 939 s against a limit of 900 s. For Deba to decide. |
+
+### Put right in the real store on 2026-12-30
+
+S1-DATA-018, 024, 035, 038, 040, 041 (the special days and holidays, by the backfill), S1-DATA-043, 044 and 048 (dividends in the wrong
+share basis, GENESYS's dividend, ORIENTCER's doubled split). All ten affected cases passed afterwards.
+
+## Suite 2 (run on Beast 2026-12-30: 500 cases, 476 passed, 24 defects)
+
+### Fixed on review/fixes-2
+
+| Cases | What was wrong |
+|---|---|
+| S2-BT-002, S2-EV-031 | A date as a number or a week date (`2007-W13-7`) was accepted, though days are compared as YYYY-MM-DD text. |
+| S2-BT-011, S2-BT-052, S2-EV-039 | An infinite capital, slippage or tax exemption was accepted. |
+| S2-BT-007, S2-BT-021, S2-BT-028, S2-BT-034 | `true` counted as the number 1. |
+| S2-BT-035, S2-BT-038, S2-BT-064 | A broken pattern, a size group that does not exist, and the word "off" for a true/false switch. |
+| S2-EN-003, S2-EN-006, S2-EN-028 | `placeholders` of null; a key left out was not named with its block; a line break in a mail address ended the stage instead of failing the mail. |
+| S2-EV-019, S2-HL-007 | A benchmark of spaces, a package name ending in a line break. |
+| S2-SDK-009 | A whole number between two steps of a wide range was taken as on the grid. |
+| S2-RK-025, S2-RK-027, S2-EN-009, S2-EV-014 | Limits agreed by Deba 2026-12-30: participation at most 25%, lists at most 30 days old, `maxMissingShare` below 1, at most 366 trading days a year. |
+| S2-MD-045 | Agreed by Deba 2026-12-30: a dividend silences the price-jump warning only for the fall it explains. |
+| S2-RK-042 | Decided by Deba 2026-12-30: a low drawdown multiplier stays allowed; `check` and `accept` now warn. The case expects that. |
 
 ## Checks with no finding
 

@@ -112,6 +112,8 @@ def cmd_accept(args: argparse.Namespace, home: Path, now: datetime) -> int:
     if last is not None and last.sha256 == files_hash(text, values):
         print(f"nothing to accept: the files are accepted version {last.version_no} ({last.accepted_at})")
         return OK
+    if warning := _never_full_line(account):
+        print(warning)
     old_text, old_values = (last.account_text, last.values) if last else ("", {})
     label = f"accepted version {last.version_no}" if last else "nothing accepted"
     for name in changed_files(old_text, old_values, text, values):
@@ -221,8 +223,20 @@ def cmd_check(args: argparse.Namespace, home: Path, now: datetime) -> int:
     else:
         print(f"accepted version {last.version_no}: a run uses it")
         print(f"strategy code: {_code_drift(accepted_from(last), args.env)[1]}")
-    print(_do_not_trade_line(parse_account(text).do_not_trade))
+    account = parse_account(text)
+    if warning := _never_full_line(account):
+        print(warning)
+    print(_do_not_trade_line(account.do_not_trade))
     return OK
+
+
+def _never_full_line(account: Account) -> str | None:
+    """A warning when the cushion's cap is under 100% even at a new high (multiplier x maxDrawdownPct, to a whole percent)."""
+    d = account.drawdown
+    if d.kind != "cushion" or round(most := d.multiplier * d.max_drawdown_pct, 2) >= 1:
+        return None
+    return (f"warning: drawdown.multiplier {d.multiplier:g} x maxDrawdownPct {d.max_drawdown_pct:g} never invests more than {most:.0%} of NAV, "
+            f"even at a new high; {1 / d.max_drawdown_pct:.2f} or more allows 100%")
 
 
 def _do_not_trade_line(symbols: Sequence[str]) -> str:

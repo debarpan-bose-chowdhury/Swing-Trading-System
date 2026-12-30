@@ -257,6 +257,19 @@ def test_check_warns_on_a_do_not_trade_symbol_the_store_never_listed(home, env, 
     assert "doNotTrade: the market data store does not open (FileNotFoundError)" in capsys.readouterr().out
 
 
+def test_a_multiplier_that_never_allows_full_investment_is_warned_of_and_still_accepted(home, env, monkeypatch, capsys):
+    cushion = {"kind": "cushion", "maxDrawdownPct": 0.3, "multiplier": 3.33, "restartFrom": None}
+    edit_account(home, drawdown=cushion)  # 0.999: rounding, no warning
+    assert cli.main(["check"], env=env) == 0
+    assert "never invests more" not in capsys.readouterr().out
+    edit_account(home, drawdown={**cushion, "multiplier": 0.5})
+    said = "warning: drawdown.multiplier 0.5 x maxDrawdownPct 0.3 never invests more than 15% of NAV, even at a new high; 3.33 or more allows 100%"
+    assert cli.main(["check"], env=env) == 0
+    assert said in capsys.readouterr().out
+    accept(env, monkeypatch)
+    assert said in capsys.readouterr().out and versions(home) == 1
+
+
 def test_verify_names_a_strategy_code_change(home, env, monkeypatch, capsys):
     accept(env, monkeypatch)
     (Path(env["STRATEGY_HOME"]) / "simple" / "strategy.py").write_text("# edited\n", encoding="utf-8")

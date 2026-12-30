@@ -373,7 +373,7 @@ rows("S2-RK", "risk", _account, [
     ("paper.0.values", "values/regime_weekly.json", "paper[0]", "the live entry again on paper"),
     ("drawdown.maxDrawdownPct", 1, "drawdown.maxDrawdownPct", "a cushion that is the whole account", "high"),
     ("drawdown.multiplier", 0, "drawdown.multiplier", "never invested"),
-    ("drawdown.multiplier", 0.5, "drawdown.multiplier", "below 1/maxDrawdownPct the cap is under 100% even at a high"),
+    ("drawdown.multiplier", 0.5, OK, "a cap under 100% even at a high is the owner's choice; `risk check` and `accept` warn (Deba, 30 Dec 2026)"),
     ("drawdown.restartFrom", "2026-02-29", "drawdown.restartFrom", "a day that does not exist"),
     ("drawdown.kind", "none", "drawdown.kind", "no such rule: the lock must not be switched off by a word", "high"),
 ])

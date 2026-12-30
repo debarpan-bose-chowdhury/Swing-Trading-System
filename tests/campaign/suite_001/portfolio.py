@@ -994,7 +994,7 @@ def sync_log_kept(ctx: Context) -> None:
 
 # ADR 0010 and services/schedule.py:1-12 (the task's action, triggers and logon type)
 @case("S1-PF-047", area=AREA, angle="support", title="The installed Portfolio Sync task runs the portfolio's own Python as documented",
-      expected="the task's action is portfolio\\.venv\\Scripts\\python.exe with -m portfolio sync --scheduled in the repository folder; triggers "
+      expected="the task's action is portfolio\\.venv\\Scripts\\python.exe with -m portfolio sync --scheduled in the folder of one clone; triggers "
                "daily, 23:58, start-up and log-on; S4U; IgnoreNew")
 def task_as_documented(ctx: Context) -> None:
     if sys.platform != "win32":
@@ -1003,8 +1003,10 @@ def task_as_documented(ctx: Context) -> None:
     if done.returncode != 0:
         raise Skip("the Portfolio Sync task is not installed (python -m portfolio schedule --install)")
     xml = done.stdout
-    want = {"own python": "portfolio\\.venv\\scripts\\python.exe" in xml.lower(), "args": "-m portfolio sync --scheduled" in xml,
-            "folder": str(ctx.repo).lower() in xml.lower(), "23:58": "T23:58:00" in xml, "boot": "<BootTrigger>" in xml,
+    named = re.search(r"<WorkingDirectory>(.+?)</WorkingDirectory>", xml)
+    clone = Path(named[1]) if named else ctx.repo  # the clone the tasks run from need not be the one under test
+    want = {"own python": f"{clone}\\portfolio\\.venv\\scripts\\python.exe".lower() in xml.lower(), "args": "-m portfolio sync --scheduled" in xml,
+            "folder": named is not None and (clone / "portfolio" / "__main__.py").is_file(), "23:58": "T23:58:00" in xml, "boot": "<BootTrigger>" in xml,
             "logon": "<LogonTrigger>" in xml, "S4U": "<LogonType>S4U</LogonType>" in xml, "IgnoreNew": "IgnoreNew" in xml}
     check(all(want.values()), f"not as documented: {[k for k, v in want.items() if not v]}", "python -m portfolio schedule --install again")
 

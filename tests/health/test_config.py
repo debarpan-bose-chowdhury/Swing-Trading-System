@@ -29,6 +29,7 @@ def layer(**change) -> dict:
     ({**GOOD, "layers": []}, "layers: a non-empty list expected"),
     (layer(extra=1), "layers[0].extra: unknown key"),
     (layer(module="News"), "layers[0].module: 'News' is not a package name"),
+    (layer(module="news\n"), "layers[0].module: 'news\\n' is not a package name"),
     (layer(timeoutSeconds="60"), "layers[0].timeoutSeconds: '60' is not a number"),
     (layer(timeoutSeconds=float("inf")), "layers[0].timeoutSeconds: inf is not a number"),
     (layer(timeoutSeconds=0), "layers[0]: time limits must be above 0"),

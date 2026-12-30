@@ -47,6 +47,13 @@ class ConfigTests(unittest.TestCase):
             (lambda c: c["surv"].update(circuit="high"), "surv: a key is missing or has the wrong shape (AttributeError"),
             (lambda c: c["capital"].pop("inr"), "capital: a key is missing or has the wrong shape (KeyError"),
             (lambda c: c.update(costs=[1]), "costs: an object of cost model keys"),
+            (lambda c: c["capital"].update(inr=float("inf")), "capital: inr greater than 0"),
+            (lambda c: c["drawdownRestart"].update(afterSessions=True), "drawdownRestart: enabled true/false and afterSessions"),
+            (lambda c: c["surv"].update(proxy="false"), "surv.proxy: true or false, got 'false'"),
+            (lambda c: c["universe"].update(excludePattern="("), "universe: "),
+            (lambda c: c["universe"].update(scopeTop=True), "universe: "),
+            (lambda c: c["universe"].update(groups=["Largecap"]), "groups the size groups (LargeCap, MidCap, SmallCap), each once"),
+            (lambda c: c["compute"].update(workers=True), "compute: workers an integer from 1 to 8"),
         ]
         for edit, message in cases:
             c = cfg()
@@ -92,7 +99,8 @@ class ConfigTests(unittest.TestCase):
         self.bad(lambda c: c["evaluation"].update(holdoutDays=0))
 
     def test_window(self):
-        self.bad(lambda c: c["window"].update(start="2008-13-01"))
+        for start in ("2008-13-01", "20080101", "2008-W01-1"):  # days compare as YYYY-MM-DD text
+            self.bad(lambda c, start=start: c["window"].update(start=start))
 
     def test_stress_windows_and_compute(self):
         self.bad(lambda c: c["stress"].update(x=[["2020-02-01", "2019-01-01"]]))

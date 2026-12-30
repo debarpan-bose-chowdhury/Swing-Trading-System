@@ -124,10 +124,10 @@ is listed at once. A half-saved file is refused as not valid JSON; it is never r
 | `maxOrdersPerDay` | whole number ≥ 1 or null | Buys past this count in a day are dropped; the strategy's sells count toward it but are never dropped; the risk manager's own sells do not count | `MAX_ORDERS_PER_DAY` |
 | `nameCapPct` | a fraction per bucket | One stock's position after a buy, at most this share of base for its cap bucket (the store's live bucket; a stock in none gets SmallCap's). Trims buys only, never forces a sale | `NAME_CAP` |
 | `liquidity.advDays` | whole number ≥ 1 (`20`) | Sessions the average traded value (median of close × volume) is taken over | `LIQUIDITY` |
-| `liquidity.maxParticipationPct` | a fraction per bucket | A buy is at most this share of that average; no average known is no buy | `LIQUIDITY` |
+| `liquidity.maxParticipationPct` | a fraction per bucket, at most `0.25` | A buy is at most this share of that average; no average known is no buy | `LIQUIDITY` |
 | `surveillance.blockEntryBandPct` | 2, 5, 10 or 20 (percent, not a fraction) | No buy of a stock whose price band is this or tighter | `SURVEILLANCE` |
 | `surveillance.exitOn` | list of `"GSM"`, `"T2T"` | A held stock on one of these lists is sold whole (GSM, T2T and ASM each block a buy, ASM at any stage, an unreadable one too) | `RISK_SURVEILLANCE` |
-| `surveillance.maxListAgeDays` | whole number ≥ 0 (`3`) | Trading days the newest stored lists may be old; older (or none) refuses every buy and makes no surveillance sell | `NO_SURVEILLANCE_DATA` |
+| `surveillance.maxListAgeDays` | whole number, 0 to 30 (`3`) | Trading days the newest stored lists may be old; older (or none) refuses every buy and makes no surveillance sell | `NO_SURVEILLANCE_DATA` |
 | `doNotTrade` | NSE symbols in capitals (`["M&M"]`) | Never bought | `DO_NOT_TRADE` |
 
 ## 5. The drawdown rule
@@ -142,6 +142,8 @@ risk manager sells the excess, riskiest first (section 10).
 ```
 cap = min(1, m x (NAV - (1 - maxDD) x peak) / NAV)       on the index: m x (maxDD - drawdown) / (1 - drawdown)
 ```
+
+At a new high the cap is `m x maxDD`: a multiplier below `1 / maxDD` never invests 100%. That is allowed; `check` and `accept` warn.
 
 With `maxDD` 0.30 and `m` 3.33: 100% at a new high, 74% at a 10% drawdown, 42% at 20%, 0% at 30%. The cap moves every day with
 the index, up as well as down, so the account re-risks as it recovers, with no waiting rule.

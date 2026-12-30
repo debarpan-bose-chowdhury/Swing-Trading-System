@@ -2,6 +2,7 @@
 key is refused by its path, so a typo is never ignored), then checked. Nothing here writes a file."""
 
 import json
+import math
 import os
 from collections.abc import Mapping
 from datetime import date
@@ -43,13 +44,12 @@ def _overlay(base: dict, extra: dict, where: str) -> dict:
 
 
 def _num(v: object, low: float = 0.0) -> bool:
-    return isinstance(v, (int, float)) and not isinstance(v, bool) and v >= low
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v >= low
 
 
 def _is_date(v: object) -> bool:
     try:
-        date.fromisoformat(str(v))
-        return len(str(v)) == 10
+        return date.fromisoformat(str(v)).isoformat() == v  # YYYY-MM-DD alone: fromisoformat also reads week dates
     except ValueError:
         return False
 
@@ -63,13 +63,15 @@ def check(cfg: Mapping, where: str = "evaluator/config.json") -> None:
         if extra := sorted(set(got) - set(keys) - FREE_KEYS):
             raise ValueError(f"{where}: {block}: unknown key(s) {', '.join(extra)}")
     ev = cfg["evaluator"]
-    if not (isinstance(ev["benchmark"], str) and ev["benchmark"] and isinstance(ev["bearRegime"], str) and ev["bearRegime"]):
+    if not all(isinstance(ev[k], str) and ev[k].strip() for k in ("benchmark", "bearRegime")):
         raise ValueError(f"{where}: evaluator.benchmark and evaluator.bearRegime must be names")
     if not (_num(ev["riskFreeRatePct"]) and ev["riskFreeRatePct"] < 1):
         raise ValueError(f"{where}: evaluator.riskFreeRatePct must be an annual fraction from 0 to below 1 (0.055 for 5.5%)")
     for key in ("tradingDaysPerYear", "minObs"):
         if not (isinstance(ev[key], int) and not isinstance(ev[key], bool) and ev[key] >= 1):
             raise ValueError(f"{where}: evaluator.{key} must be a whole number of 1 or more")
+    if ev["tradingDaysPerYear"] > 366:
+        raise ValueError(f"{where}: evaluator.tradingDaysPerYear must be at most 366 (NSE has about 250)")
     tax = cfg.get("tax")
     if not isinstance(tax, dict) or not isinstance(tax.get("confirmed"), bool) or not isinstance(tax.get("schedule"), list) or not tax["schedule"]:
         raise ValueError(f"{where}: tax needs schedule (rows) and confirmed (true or false)")

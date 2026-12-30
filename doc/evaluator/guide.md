@@ -39,7 +39,7 @@ One file, [evaluator/config.json](../../evaluator/config.json), with four blocks
 
 | Block | Holds |
 |---|---|
-| `evaluator` | `benchmark` (the market data store's index name: its total return index is what the live stats and the backtest compare against), `riskFreeRatePct` (an annual fraction, 0.055 for 5.5%), `tradingDaysPerYear`, `minObs` (a window with fewer sessions is flagged `LOW_SAMPLE`), `bearRegime` |
+| `evaluator` | `benchmark` (the market data store's index name: its total return index is what the live stats and the backtest compare against), `riskFreeRatePct` (an annual fraction, 0.055 for 5.5%), `tradingDaysPerYear` (at most 366), `minObs` (a window with fewer sessions is flagged `LOW_SAMPLE`), `bearRegime` |
 | `tax` | `schedule`: dated rows, each in force from its `from` date (rates by sale date, the exemption and cess of the row in force at the financial year's end); the last row is today's rates. `confirmed`: false marks every backtest report a draft |
 | `pass` | `windowYears`, `stepYears`, `windowPassShare` |
 | `overfitting` | `pboMax`, `deflatedSharpeMin`, `retentionMin`, `plateauMin` |

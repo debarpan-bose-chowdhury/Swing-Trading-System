@@ -348,17 +348,18 @@ class Review(LiveEnv):
         self.assertEqual((sig["nav"]["navInr"], self.nav_rows().nav.iloc[-1]), (700000.0, 700000.0))
 
     def test_a_held_name_with_no_price_on_the_run_day_is_valued_at_its_last_close_in_both_navs(self):
-        """XYZ held, its last row the day before: the run and the facts both value it at its last close, so the two NAV figures
+        """XYZ and ABC held, XYZ's last row the day before: the run and the facts both value it at its last close, so the two NAV figures
         are one (a difference would stop the run with nothing written: test_two_nav_figures_stop_the_run)."""
-        self.cfg["gate"]["maxMissingShare"] = 1.0
-        self.flows([("2026-01-01", "OPENING", 700000 - 2500)])
-        self.book([("XYZ", 10, 250.0, "2026-06-01")])
+        self.cfg["gate"]["maxMissingShare"] = 0.5
+        self.flows([("2026-01-01", "OPENING", 700000 - 5000)])
+        self.book([("XYZ", 10, 250.0, "2026-06-01"), ("ABC", 10, 250.0, "2026-06-01")])
         self.price("XYZ", days=self.days_to(THURSDAY))
+        self.price("ABC")
         self.ok()
         sig = self.signals()
         self.assertIn("NO_ROW:XYZ", sig["warnings"])
         (valued,) = self.nav_rows().itertuples()
-        self.assertEqual((sig["nav"]["navInr"], sig["nav"]["positionsValueInr"], valued.nav), (700000.0, 2500.0, 700000.0))
+        self.assertEqual((sig["nav"]["navInr"], sig["nav"]["positionsValueInr"], valued.nav), (700000.0, 5000.0, 700000.0))
 
     def sessions_seen(self) -> list:
         """A patch recording, per session, (portfolio, the room the strategy is given, its mode, its NAV, the strategy's process)."""

@@ -13,7 +13,7 @@ from health.core.verdict import DiskLimits
 from health.errors import Refused
 
 DEFAULT = Path(__file__).with_name("config.json")
-_NAME = re.compile(r"^[a-z][a-z0-9_]*$")
+_NAME = re.compile(r"[a-z][a-z0-9_]*")
 _LAYER_KEYS = {"name", "module", "project", "timeoutSeconds", "dryRunTimeoutSeconds"}
 
 
@@ -58,7 +58,7 @@ def parse(doc: object, where: str) -> Config:
 def _layer(item: object, where: str, key: str) -> LayerSpec:
     _keys(item, _LAYER_KEYS, where, key)
     for k in ("name", "module", "project"):
-        if not isinstance(item[k], str) or not _NAME.match(item[k]):
+        if not isinstance(item[k], str) or not _NAME.fullmatch(item[k]):
             raise Refused(f"{where}: {key}.{k}: {item[k]!r} is not a package name")
     timeout, dry = (_number(item[k], where, f"{key}.{k}") for k in ("timeoutSeconds", "dryRunTimeoutSeconds"))
     if timeout <= 0 or dry <= 0:

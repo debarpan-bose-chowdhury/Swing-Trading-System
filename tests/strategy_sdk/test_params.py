@@ -54,6 +54,13 @@ class TestCheck:
         with pytest.raises(SettingsInvalid, match="off the grid"):
             p.check("x", 0.35)
 
+    def test_a_whole_number_off_a_wide_grid_is_refused(self):
+        """The float tolerance grows with the range: on a wide whole-number grid it let a value between two steps through."""
+        p = Param.int(0, 10**10, step=5, default=0)
+        assert p.check("x", 10**10 - 5) == 10**10 - 5
+        with pytest.raises(SettingsInvalid, match="off the grid"):
+            p.check("x", 10**10 - 4)
+
     def test_range_named(self):
         with pytest.raises(SettingsInvalid, match=r"top_n: 50 is outside 1..20"):
             Param.int(1, 20, default=4).check("top_n", 50)

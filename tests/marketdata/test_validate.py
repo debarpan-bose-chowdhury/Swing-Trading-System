@@ -190,6 +190,15 @@ class JumpTests(unittest.TestCase):
                 kept, rej = check_bars(bars(bar(close=45.0)), self.PREV, [action], RULES)
                 self.assertEqual((len(kept), rej), (1, []))
 
+    def test_a_dividend_excuses_only_the_fall_it_explains(self):
+        for amount, close, warned in ((1.0, 50.0, True), (30.0, 50.0, False), (100.0, 50.0, True), (30.0, 140.0, True)):
+            with self.subTest(amount=amount, close=close):
+                paid = [Action("AAA", "2024-01-02", "dividend", None, amount, "nse")]
+                _, rej = check_bars(bars(bar(close=close)), self.PREV, paid, RULES)
+                self.assertEqual(rules_of(rej, "warn"), [("AAA", "2024-01-02", "JUMP")] if warned else [])
+        same = [Action("AAA", "2024-01-02", "dividend", None, 20.0, s) for s in ("nse", "yahoo")]  # one dividend from two sources counts once
+        self.assertEqual(rules_of(check_bars(bars(bar(close=50.0)), self.PREV, same, RULES)[1], "warn"), [("AAA", "2024-01-02", "JUMP")])
+
     def test_action_for_another_symbol_or_day_does_not_excuse_a_jump(self):
         acts = [split("BBB", "2024-01-02"), split("AAA", "2024-01-03")]
         _, rej = check_bars(bars(bar(close=50.0)), self.PREV, acts, RULES)

@@ -111,7 +111,7 @@ class Param:
         if self.step is not None:
             k = round((value - self.low) / self.step)
             on_grid = self.low + k * self.step
-            if abs(value - on_grid) > GRID_TOLERANCE * max(1.0, abs(self.low), abs(self.high)):
+            if (self.kind == "int" and (value - self.low) % self.step) or abs(value - on_grid) > GRID_TOLERANCE * max(1.0, abs(self.low), abs(self.high)):
                 raise SettingsInvalid(f"{name}: {value!r} is off the grid {self.low} + k x {self.step}")
             if self.kind == "float":
                 value = round(on_grid, 12)  # one stored value per grid point, so settings hashes stay stable

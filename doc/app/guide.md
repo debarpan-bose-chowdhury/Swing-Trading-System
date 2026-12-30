@@ -31,7 +31,7 @@ robocopy app\data\logs %ENGINE_HOME%\logs /E /MOVE
 ## 3. Settings
 
 - `app/config/engine.json`: `placeholders`, `gate` (`index`, the index whose row the gate needs and the NAV row records;
-  `maxMissingShare`, `maxLedgerLagTradingDays`, `retryUntil`), `shadow` (`enabled`, `carryOverDays`), `signals.retentionWeeks`,
+  `maxMissingShare` (0 to below 1), `maxLedgerLagTradingDays`, `retryUntil`), `shadow` (`enabled`, `carryOverDays`), `signals.retentionWeeks`,
   `lock.staleAfterHours`, `mail`. The cap buckets are market data's (`marketdata/config.json` `liveBuckets`), the cost model the
   portfolio's (`portfolio/config/costs.json`).
 - The weekly statistics and the tax estimate are the Evaluator's (`evaluator/config.json`, `doc/evaluator/guide.md`): the evaluate
