@@ -44,7 +44,10 @@ jobs:
   # `python -m health serve`, the HTTPS /health that staging and the scan call.
   build-docker:
     needs: ci
-    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+    # Dependabot's runs get no secrets, so they can't log in to the registry: push to its branch to build the images before a merge.
+    if: >-
+      github.actor != 'dependabot[bot]' &&
+      (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository)
     uses: debarpan-bose-chowdhury/CI-CD/.github/workflows/docker-build-push.yml@main
     with:
       image-tag: ${{ github.sha }}

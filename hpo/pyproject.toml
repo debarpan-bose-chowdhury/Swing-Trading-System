@@ -16,7 +16,7 @@ dev = ["pytest", "pytest-cov"]
 # The backtest lock's versions of the packages the engine computes with (numpy, pandas with its python-dateutil and tzdata,
 # pyarrow) and of yfinance with its websockets, so a try scores as it does under backtest/.
 constraint-dependencies = [
-    "numpy==2.5.3", "pandas==3.0.6", "python-dateutil==2.9.0.post0", "tzdata==2026.5", "pyarrow==25.0.1", "yfinance==1.7.0",
+    "numpy==2.5.3", "pandas==3.0.6", "python-dateutil==2.9.0.post0", "tzdata==2026.5", "pyarrow==26.0.1", "yfinance==1.7.0",
     "websockets==17.1",
 ]
 

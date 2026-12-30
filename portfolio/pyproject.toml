@@ -17,7 +17,7 @@ dev = ["pytest", "pytest-cov"]
 [tool.uv]
 # Same versions as the root uv.lock: this env reads the store the marketdata env writes (duckdb above all: the file format) and
 # the app env imports the same portfolio code.
-constraint-dependencies = ["duckdb==2.0.1", "numpy==2.5.3", "pandas==3.0.6", "pyarrow==25.0.1", "requests==2.34.2", "yfinance==1.7.0"]
+constraint-dependencies = ["duckdb==2.0.1", "numpy==2.5.3", "pandas==3.0.6", "pyarrow==26.0.1", "requests==2.34.2", "yfinance==1.7.0"]
 
 [tool.pytest.ini_options]
 testpaths = ["../tests/portfolio"]

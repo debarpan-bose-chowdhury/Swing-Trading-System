@@ -48,7 +48,7 @@ well and is strict about what it calls good.
 | Constraint | Why |
 |---|---|
 | Python 3.12, `uv`, a separate project in `hpo/pyproject.toml` | Optuna and `cmaes` are installed into the HPO project only, so the live app never depends on them. |
-| numpy 2.5.3, pandas 3.0.6, pyarrow 25.0.1 pinned in the HPO project | The same versions as the backtest lock, so the engine behaves as it does under `backtest/`. |
+| numpy 2.5.3, pandas 3.0.6, pyarrow 26.0.1 pinned in the HPO project | The same versions as the backtest lock, so the engine behaves as it does under `backtest/`. |
 | `app/config/*` unchanged; live behaviour unchanged | Live trading must not move because of tuning. |
 | Never read `.env`, never place orders, never push, never `--force` | Repo rules (CLAUDE.md). |
 | Windows on Beast | Beast runs Windows and `cmd`. The process pool uses `spawn`; the lock uses no `fcntl`; printed commands quote for `cmd`. |
