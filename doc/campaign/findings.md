@@ -103,6 +103,30 @@ share basis, GENESYS's dividend, ORIENTCER's doubled split). All ten affected ca
 | S2-MD-045 | Agreed by Deba 2026-12-30: a dividend silences the price-jump warning only for the fall it explains. |
 | S2-RK-042 | Decided by Deba 2026-12-30: a low drawdown multiplier stays allowed; `check` and `accept` now warn. The case expects that. |
 
+## Suite 3 (run on Beast 2026-12-30: 500 cases, 416 passed, 84 defects)
+
+A new angle: one wrong value at a time in each settings file, broken files, input files, command lines and rules.
+
+### Fixed on review/fixes-3
+
+| Cases | What was wrong |
+|---|---|
+| S3-MD-001, 002, 006, 007, 041 | Market data dates and times in another form (`20070917`, a week date, an hour alone, another time zone, a word) were accepted. |
+| S3-MD-012, 024, 025, 071 | Null for a block or a list ended in a traceback. |
+| S3-MD-013, 014, 016, 018, 019 | Lock ages and waits of 0, below 0 or without end. |
+| S3-MD-021, 022, 027 | An order that is empty, names a source twice, or names one without that data. |
+| S3-MD-031 to 040 | Source limits that can't be kept: a rate of 0, below 0, infinite or NaN, no or part of a symbol a call, a budget of 0 or text. |
+| S3-MD-043 to 051, 053 to 061 | Breaker, quality and sample check numbers out of range, percent typed for a fraction among them. |
+| S3-MD-062 to 065, 068, 072, 074 to 076 | Index names, two cap buckets with one floor, folders, the mail port and addresses. |
+| S3-PF-006, 015, 018, 019, 031, 041, 046 | Portfolio: a sync before the close, ignored symbols in small letters, a holdings field twice or empty, addresses, a rate in percent, a date typed day first. |
+| S3-PF-048, 053 to 057, S3-PFC-027 | Portfolio: broker waits, retries and log-in tries without end or in parts, no retry waits, a slippage group that does not exist. |
+| S3-PFL-021, S3-PFL-027 | A column given twice was read from the last one; the same move twice was not refused. |
+| S3-HPO-009, S3-HPO-017 | A seed above what the sampler takes, and a strategy name of spaces. |
+| S3-MDF-004, S3-PFF-004, S3-BTF-004 | A settings file holding a list ended in a traceback. |
+| S3-EVF-006 to 008, S3-HLF-006, 007, S3-HPOF-006, 007 | A file with a byte order mark was refused; one nested too deeply, or not UTF-8, was not named. |
+| S3-ENA-002 | `app run --forc` was taken as `--force`. No command guesses a cut option now. |
+| S3-NWA-001 | `news verify` did not name the bad day. |
+
 ## Checks with no finding
 
 - All 11 locks: every package comes from PyPI, every file has a hash, and `uv lock --check` passes for each.
