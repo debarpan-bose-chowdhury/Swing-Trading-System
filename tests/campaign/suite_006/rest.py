@@ -22,7 +22,7 @@ table("S6-CON", 1, "strategy", "strategy_sdk", PORT, [
     Row("data", "A bar without a close is refused", "check(port(bars=lambda self, t, s, e: Port.bars(self, t, s, e).assign(close=float('nan'))))", Raises("no close", BROKEN)),
     Row("data", "A check that saw no bar at all does not pass", "check_market_port(Port(), DAYS[-1], ['NONE'], 'NIFTY 50')", Raises("none of the tickers", BROKEN)),
     Row("data", "An index without closes is refused", "check(port(index_closes=lambda self, n, s, e: Port.index_closes(self, n, s, e).iloc[:0]))", Raises("not a series with rows", BROKEN)),
-    Row("support", "A look into the future refused with the wrong error is named as a broken rule", "def cut(self, end):\n    if end > DAYS[-1]: raise KeyError(end)\ncheck(port(_cut=cut))", Raises("LookaheadRefused", BROKEN)),
+    Row("support", "A look into the future refused with the wrong error is named as a broken rule", "def cut(self, end):\n    if end > DAYS[-1]: raise KeyError(end)\ncheck(port(_cut=cut))", Raises("LookaheadRefused", BROKEN), "low"),
     Row("data", "A port that can't say its first day, though it has closes, is refused", "check(port(first_day=lambda self: None))", Raises("first_day", BROKEN)),
 ])
 
