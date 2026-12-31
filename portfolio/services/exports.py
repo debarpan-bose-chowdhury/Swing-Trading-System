@@ -53,7 +53,8 @@ def _price_used(h) -> float | None:  # noqa: ANN001 - a core.view.Holding
 def holdings_rows(view: PortfolioView) -> list[dict]:
     return [{"part": h.part, "ticker": h.ticker, "qty": h.qty, "avg_cost": _money(h.avg_cost, 4), "opened": h.opened,
              "days_held": "" if h.days_held is None else h.days_held, "close": _money(_price_used(h)), "value": _money(h.value),
-             "unrealised_pnl": _money(h.unrealised), "unrealised_pct": _money(h.unrealised_pct), "source": h.source, "priced": h.priced}
+             "unrealised_pnl": _money(h.unrealised), "unrealised_pct": _money(None if h.unrealised_pct is None else h.unrealised_pct * 100),
+             "source": h.source, "priced": h.priced}
             for h in [*view.holdings().values(), *view.own_holdings().values()]]
 
 

@@ -98,9 +98,13 @@ def parse(text: str, layer: str, mode: str, dry_run: bool) -> LayerReport:
     if len(text) > MAX_BYTES:
         raise Malformed(f"over {MAX_BYTES:,} characters")
     try:
-        doc = json.loads(text)
+        doc = json.loads(text, object_pairs_hook=_once, parse_constant=_no_constant)
+    except Malformed:
+        raise
     except ValueError as e:
         raise Malformed(f"not JSON ({e})") from None
+    except RecursionError:
+        raise Malformed("not JSON (nested too deeply)") from None
     if not isinstance(doc, dict):
         raise Malformed("not a JSON object")
     _keys(doc, _REPORT_KEYS, "report")
@@ -132,6 +136,19 @@ def parse(text: str, layer: str, mode: str, dry_run: bool) -> LayerReport:
     return LayerReport(layer, mode, parsed, tuple(paths))
 
 
+def _once(pairs: list[tuple[str, object]]) -> dict:
+    """A JSON object's pairs as a dict; a key given twice is refused, not read from the last."""
+    doc = dict(pairs)
+    if len(doc) != len(pairs):
+        keys = [k for k, _ in pairs]
+        raise Malformed(f"{next(k for k in keys if keys.count(k) > 1)}: given twice in one object")
+    return doc
+
+
+def _no_constant(name: str) -> None:
+    raise Malformed(f"not JSON ({name} is no number)")
+
+
 def _check(c: object, i: int, mode: str) -> Check:
     where = f"checks[{i}]"
     if not isinstance(c, dict):
@@ -144,7 +161,7 @@ def _check(c: object, i: int, mode: str) -> Check:
         raise Malformed(f"{where}.tier: {tier!r}, one of {', '.join(TIERS)}")
     if mode == "ci" and tier in ("fresh", "intact"):
         raise Malformed(f"{where}.tier: {tier} checks need the real machine, not ci mode")
-    if status not in {s.value for s in Status}:
+    if not isinstance(status, str) or status not in {s.value for s in Status}:
         raise Malformed(f"{where}.status: {status!r}, one of {', '.join(s.value for s in Status)}")
     if not isinstance(detail, str) or "\n" in detail or len(detail) > MAX_DETAIL:
         raise Malformed(f"{where}.detail: one line of at most {MAX_DETAIL} characters expected")

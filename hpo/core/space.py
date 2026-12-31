@@ -159,6 +159,8 @@ class LinearConstraint:
             raise SpaceError("a constraint needs at least one term")
         if not all(is_real(c) for c in self.terms.values()):
             raise SpaceError(f"constraint {self.terms}: coefficients must be numbers")
+        if not all(b is None or is_real(b) for b in (self.low, self.high)):  # NaN would never bind
+            raise SpaceError(f"constraint {self.terms}: the bounds must be numbers, got low {self.low!r} and high {self.high!r}")
         if self.low is None and self.high is None:
             raise SpaceError(f"constraint {self.terms}: needs a low or a high bound")
         if self.low is not None and self.high is not None and self.low > self.high:

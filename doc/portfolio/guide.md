@@ -166,7 +166,7 @@ name, so add a new row instead. A bad number, date or column is refused naming t
 `<home>\exports\` is rewritten after each sync and by `python -m portfolio export`. They are copies: editing them changes
 nothing.
 
-- `holdings.csv`: one row per holding of both parts, with average cost, opened, days held, close, value and unrealised P&L. Before
+- `holdings.csv`: one row per holding of both parts, with average cost, opened, days held, close, value and unrealised P&L (`unrealised_pct` in percent, as `pl_pct` in the journal). Before
   the market data update has stored the day (it runs at 20:30), `close` is the last known close and `priced` says `last`.
 - `lots.csv`: one row per open lot, with its own date and the day it becomes long term.
 - `journal.csv`: one row per sale and lot piece (P&L per lot, short or long term by that lot's date) with your notes.

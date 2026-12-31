@@ -1,5 +1,7 @@
 """Search space: limits, the step grid, constraints, narrowing, subsets, neighbours and the plain-data form."""
 
+import math
+
 import pytest
 
 from hpo.core.space import Choice, FloatParam, IntParam, LinearConstraint, SearchSpace, SpaceError, space_from_plain
@@ -257,3 +259,9 @@ def test_plain_settings_need_their_parts():
         space_from_plain([{"name": "c", "kind": "choice"}], [])
     with pytest.raises(SpaceError, match="^a: needs low and high$"):
         space_from_plain([{"name": "a", "kind": "int", "low": 1}], [])
+
+
+@pytest.mark.parametrize("bounds", [(math.nan, None), (None, math.nan), (0, math.inf), ("1", None)])
+def test_a_constraint_bound_that_is_no_number_is_refused(bounds):
+    with pytest.raises(SpaceError, match="bounds must be numbers"):
+        LinearConstraint({"a": 1.0}, *bounds)

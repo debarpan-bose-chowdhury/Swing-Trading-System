@@ -68,10 +68,12 @@ def _one_line(text: str) -> str:
 
 def write_status(cfg: dict, report: Report, now: datetime) -> None:
     path = risk_dir(cfg) / "risk_status.json"
-    data = read_json_or_none(path) or {}
+    data = read_json_or_none(path)
+    data = data if isinstance(data, dict) else {}  # a spoiled file is written new
+    before = data.get(report.stage)
     block = {"status": report.status(), "runDate": iso(now.date()), "finishedAt": now.isoformat(timespec="seconds"), **report.block}
     for k in report.keep:
-        block.setdefault(k, data.get(report.stage, {}).get(k))
+        block.setdefault(k, before.get(k) if isinstance(before, dict) else None)
     data[report.stage] = block
     write_json(path, data)
 

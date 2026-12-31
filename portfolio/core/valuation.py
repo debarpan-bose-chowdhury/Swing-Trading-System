@@ -12,9 +12,12 @@ JUMP = 0.15
 
 def nav_row(asof: str, positions_value: float, cash: float, flow: float, prev: Mapping | None) -> tuple[dict, bool]:
     """(row without bench/regime/rung, NAV_JUMP). prev is the previous row (a mapping or a pandas row with nav and twr_index);
-    the arithmetic and rounding are the old live stage's nav_row's, bit for bit."""
+    the arithmetic and rounding are the old live stage's nav_row's, bit for bit. From a value of zero or less (all the
+    money was taken out) there is no return to measure, so the index carries on from where it was."""
     nav = positions_value + cash
-    twr = 1.0 if prev is None or prev["nav"] <= 0 else float(prev["twr_index"]) * (nav - flow) / prev["nav"]
+    twr = 1.0 if prev is None else float(prev["twr_index"])
+    if prev is not None and prev["nav"] > 0:
+        twr = twr * (nav - flow) / prev["nav"]
     jump = prev is not None and prev["nav"] > 0 and flow == 0 and abs(nav / prev["nav"] - 1) > JUMP
     return {"date": asof, "positions_value": round(positions_value, 2), "cash": round(cash, 2), "nav": round(nav, 2),
             "flow": round(flow, 2), "twr_index": round(twr, 10)}, bool(jump)

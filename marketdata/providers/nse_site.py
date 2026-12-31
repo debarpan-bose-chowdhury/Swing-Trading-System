@@ -45,9 +45,14 @@ LISTS = {
     "BAND": (ARCHIVE + "/content/equities/sec_list.csv", "Symbol", "Band", None, ()),
 }
 ROMAN = {"I": 1, "II": 2, "III": 3, "IV": 4, "V": 5, "VI": 6}
-_AMOUNT = re.compile(r"\b(?:rs|re|inr)\b\.?[\s\-:/]*((?:\d{1,3}(?:,\d{2,3})*,\d{3}|\d+)(?:\.\d+)?)", re.I)  # "Rs 1,100" too
-_DIVIDENDS = re.compile(r"dividend|(?:\band|[+&])\s*special", re.I)  # "Dividend - Final Rs 5 And Special Rs 2.50" names it once
-_BREAKDOWN = re.compile(r"\([^()]*dividend[^()]*\)", re.I)  # "Rs 15 (Interim Dividend Rs 5 And Special Dividend Rs 10)": the 15 again
+_AMOUNT = re.compile(r"\b(?:rs|re|inr)(?![a-z])\.?[\s\-:/]*((?:\d{1,3}(?:,\d{2,3})*,\d{3}|\d+)(?:\.\d+)?)", re.I)  # "Rs 1,100", "Rs25" too
+_DIV = re.compile(r"dividend|(?:\b|(?<=final))div(?!is|es)[a-z]*", re.I)  # "Agm/Div-Rs.4.50 Per Sh" until 2012, and misprints ("Divided"); no division
+# "Div-Fin Rs.7+Spl Rs.5" names it once
+_DIVIDENDS = re.compile(r"dividend|(?:\b|(?<=final))div(?!is|es)[a-z]*|(?:\band|[+&])\s*(?:spe?c?i?a?l|int(?:erim)?|fin(?:al)?)\b", re.I)
+# "Interim Dividend 3 Per Share", "Div-1.50": no Rs
+_BARE = re.compile(r"[\s\-:]*(?:(?:fin|int|spl)[a-z]*\s*)?(\d+(?:\.\d+)?)\s*(?:/-\s*)?(?:p[er]r? sh|\+|$)", re.I)
+# "Rs 15 (Interim Dividend Rs 5 And Special Dividend Rs 10)": the 15 again
+_BRACKETS = re.compile(r"\([^()]*\)")
 _BONUS = re.compile(r"(?:bonus|\bbon\b)\D{0,80}?(\d+)\s*:\s*(\d+)", re.I)  # bounded: a real subject is short; "Bon-1:1" until 2010
 # A split told without "from", as most were until 2018: "Fv Split Rs.10/- To Re.1/-", "Fv Splt Frm Rs 10 To Rs 2", "Fv Spl-Rs10tors2/Bon-1:1",
 # "Agm/Div-Rs.2/Fv Rs10tors5". The two face values must follow the word within its clause: "Spl" alone is mostly a special dividend.
@@ -78,6 +83,8 @@ class NseSite:
         self.calendar = calendar
         self.limits = limits or SourceLimits(calls_per_second=1.0)
         self._now = now
+        self._faces: dict[str, list[tuple[str, float]]] | None = None  # _face_at's: symbol -> (ex-date, old face value) of each split
+        self._faces_from = ""
 
     # --- Instruments ---------------------------------------------------------------------------------------------
     def instruments(self, as_of: str) -> list[Instrument]:
@@ -232,14 +239,9 @@ class NseSite:
         """Dividends (Rs a share; several on one ex-date add up), face-value splits and consolidations (old / new face value) and
         bonuses (a:b gives (a + b) / b) from the corporate-actions API, kept series only. Other subjects are left out. A row the API
         lists twice (same symbol, ex-date and subject, ignoring case and spacing) counts once. An answer without a list of actions, or
-        with actions of which none has an ex-date that reads, is a SourceError: never "no actions"."""
-        url = CORPORATE_ACTIONS.format(start=_dmy(start), end=_dmy(end))
-        data = self._json(url)
-        items = data.get("data") if isinstance(data, dict) else data
-        if not isinstance(items, list) or not all(isinstance(i, dict) for i in items):
-            raise SourceError(self.name, f"{url}: no list of actions in the answer")
-        if items and not any(_date(str(i.get("exDate", "")), "%d-%b-%Y") for i in items):
-            raise SourceError(self.name, f"{url}: no ex-date reads (the first is {items[0].get('exDate')!r})")
+        with actions of which none has an ex-date that reads, is a SourceError: never "no actions". A dividend told in % is of the
+        face value on its day (_face_at)."""
+        items = self._actions(start, end)
         found: dict[tuple[str, str, str], float | None] = {}
         seen: set[tuple[str, str, str]] = set()
         for item in items:
@@ -252,7 +254,10 @@ class NseSite:
             if (symbols is not None and symbol not in symbols) or row in seen:
                 continue
             seen.add(row)
-            for kind, size in parse_subject(subject, number(str(item.get("faceVal", "")))):
+            face = number(str(item.get("faceVal", "")))
+            if face and parse_subject(subject, face) != parse_subject(subject, None):  # a % dividend
+                face = self._face_at(symbol, ex, face)
+            for kind, size in parse_subject(subject, face):
                 key = (symbol, ex, kind)
                 if kind == "demerger":
                     found[key] = None  # NSE names it, never its size: the store measures it from the bars
@@ -262,6 +267,31 @@ class NseSite:
             Action(sym, ex, kind, None if kind == "dividend" else size, size if kind == "dividend" else None, self.name)
             for (sym, ex, kind), size in sorted(found.items())
         ]
+
+    def _face_at(self, symbol: str, day: str, today: float) -> float:
+        """The face value of symbol on day: NSE lists today's with every row, so it is the old one of the first split from day on, else
+        today's. The splits since day are asked once, a year at a time (% dividends ended in 2009, so an update never asks)."""
+        if self._faces is None or day < self._faces_from:
+            faces: dict[str, list[tuple[str, float]]] = {}
+            last = (self._now or utc_now)().date().isoformat()
+            for year in range(int(day[:4]), int(last[:4]) + 1):
+                for item in self._actions(max(day, f"{year}-01-01"), min(last, f"{year}-12-31")):
+                    ex, change = _date(str(item.get("exDate", "")), "%d-%b-%Y"), _face_change(str(item.get("subject", "")))
+                    if ex and change and "reduction" not in str(item.get("subject", "")).lower():  # "Reduction Rs 10 To 3.30 / Consolidation Rs 3.30 To 10"
+                        faces.setdefault(str(item.get("symbol") or "").strip(), []).append((ex, change[0]))
+            self._faces, self._faces_from = faces, day
+        return min((f for f in self._faces.get(symbol, []) if f[0] >= day), default=(day, today))[1]
+
+    def _actions(self, start: str, end: str) -> list[dict]:
+        """The rows the corporate-actions API gives for start to end; a SourceError for an answer that holds no list of them."""
+        url = CORPORATE_ACTIONS.format(start=_dmy(start), end=_dmy(end))
+        data = self._json(url)
+        items = data.get("data") if isinstance(data, dict) else data
+        if not isinstance(items, list) or not all(isinstance(i, dict) for i in items):
+            raise SourceError(self.name, f"{url}: no list of actions in the answer")
+        if items and not any(_date(str(i.get("exDate", "")), "%d-%b-%Y") for i in items):
+            raise SourceError(self.name, f"{url}: no ex-date reads (the first is {items[0].get('exDate')!r})")
+        return items
 
     # --- requests ------------------------------------------------------------------------------------------------
     def _table(self, url: str, need: Iterable[str]) -> list[dict[str, str]]:
@@ -296,21 +326,17 @@ def parse_subject(subject: str, face_value: float | None) -> list[tuple[str, flo
     out: list[tuple[str, float | None]] = []
     if _DEMERGER.search(subject) and not _NON_EQUITY.search(subject):
         out.append(("demerger", None))
-    low = subject.lower()
     parts = _PARTS.split(subject)
-    face = _from_to(subject) if "split" in low or "sub-division" in low or "consolidation" in low else None
-    if face or (m := _FACE_VALUES.search(subject)):
-        old, new = face or (float(m.group(1)), float(m.group(2)))
-        if old > 0 and new > 0 and old != new:
-            out.append(("split", old / new))
+    if change := _face_change(subject):
+        out.append(("split", change[0] / change[1]))
     for part in parts:
         if bonus := _equity_bonus(part):
             out.append(("bonus", bonus))
             break
     for part in parts:
-        if "dividend" not in part.lower():
+        if not _DIV.search(part):
             continue
-        told = _BREAKDOWN.sub(" ", part)
+        told = _BRACKETS.sub(lambda m: " " if _DIV.search(m[0]) else m[0], part)
         amounts = [a for clause in _DIVIDENDS.split(told)[1:] if (a := _dividend(clause, face_value)) is not None]
         for amount in amounts or [_dividend(part, face_value)]:  # else the part's first amount, wherever it stands
             if amount is not None and 0 < amount < math.inf:
@@ -318,12 +344,23 @@ def parse_subject(subject: str, face_value: float | None) -> list[tuple[str, flo
     return out
 
 
+def _face_change(subject: str) -> tuple[float, float] | None:
+    """(old, new) face value of the split or consolidation a subject names, or None."""
+    low = subject.lower()
+    face = _from_to(subject) if "split" in low or "sub-division" in low or "consolidation" in low else None
+    if face is None and (m := _FACE_VALUES.search(subject)):
+        face = float(m.group(1)), float(m.group(2))
+    return face if face and face[0] > 0 and face[1] > 0 and face[0] != face[1] else None
+
+
 def _dividend(text: str, face_value: float | None) -> float | None:
-    """The first rupee amount in text, else its first percentage of face_value, else None."""
+    """The first rupee amount in text, else its first percentage of face_value, else the bare number it starts with (a share's, or the
+    end of the text), else None."""
     if m := _AMOUNT.search(text):
         return float(m.group(1).replace(",", ""))
-    percent = _percent(text) if face_value else None
-    return None if percent is None else face_value * percent / 100
+    if (percent := _percent(text)) is not None:
+        return face_value * percent / 100 if face_value else None
+    return float(m.group(1)) if (m := _BARE.match(text)) else None
 
 
 def _equity_bonus(part: str) -> float | None:
@@ -380,9 +417,11 @@ def _percent(text: str) -> float | None:
 
 
 def _amount_at(low: str, i: int) -> tuple[float, int] | None:
-    """The amount written at low[i:] after "from" or "to", and where it ends: spaces, an optional rs / re / inr, an optional dot,
-    spaces, then the number."""
+    """The amount written at low[i:] after "from" or "to", and where it ends: spaces, an optional "face value", an optional
+    rs / re / inr, an optional dot, spaces, then the number."""
     i = _skip_space(low, i)
+    if low.startswith("face value", i):
+        i = _skip_space(low, i + len("face value"))
     for currency in _CURRENCY:
         if low.startswith(currency, i):
             i += len(currency)

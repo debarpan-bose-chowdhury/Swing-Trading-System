@@ -20,7 +20,7 @@ def safe_path(path: str | Path) -> Path:
     full = os.path.realpath(os.path.join(base, path))
     home = os.environ.get(VARIABLE, "")
     roots = [base, *([os.path.realpath(home)] if os.path.isabs(home) else [])]
-    if not any(os.path.commonpath([full, root]) == root for root in roots):
+    if not any(Path(full).is_relative_to(root) for root in roots):  # another drive too, where commonpath raises
         raise ValueError(f"path escapes the working directory and {VARIABLE}: {path}")
     return Path(full)
 
