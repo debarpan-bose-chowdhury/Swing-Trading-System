@@ -144,3 +144,14 @@ def test_a_plain_error_is_named_and_asked_again(monkeypatch):
 
 def test_the_sources_are_nse_and_google():
     assert list(api.SOURCES) == ["nse", "google"]
+
+
+def test_one_bad_date_hides_no_other_item_and_an_answer_without_a_list_is_an_error(monkeypatch):
+    """Suite 4: one headline whose date did not read lost all of them; an empty object read as "nothing found"."""
+    assert web.readable(["1", "x", "3"], int) == [1, 3]
+    assert web.readable([], int) == []
+    with pytest.raises(ValueError):
+        web.readable(["x"], int)
+    monkeypatch.setattr(web, "get", lambda *a: type("Reply", (), {"json": lambda self: {}})())
+    with pytest.raises(Unavailable, match="no list of announcements"):
+        nse_source.nse(Claim("AAA", None, "2026-12-29", 2.0))

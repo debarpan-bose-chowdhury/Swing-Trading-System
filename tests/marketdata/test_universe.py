@@ -10,6 +10,7 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import pytest
 
 from marketdata.config import load_config
 from marketdata.core.calendar import rebalance_dates
@@ -24,6 +25,7 @@ from marketdata.core.universe import (
     trailing_median,
     value_panel,
 )
+from marketdata.read.checks import pit_rules
 
 FROZEN = Path(__file__).parent / "fixtures" / "frozen"
 AS_OF = "2026-09-28"
@@ -473,3 +475,13 @@ class LiveRulesConfigTests(unittest.TestCase):
             overlay.write_text(json.dumps({"liveBuckets": {"capBuckets": [{"name": "LargeCap", "minMarketCap": 1, "topN": 0}]}}), encoding="utf-8")
             with self.assertRaisesRegex(ValueError, r"mine.json: liveBuckets.capBuckets\[0\].topN=0"):
                 load_config(overlay, env={})
+
+
+def test_pit_rules_refuse_a_window_that_needs_more_days_than_it_holds():
+    rules = {"sizes": {}, "rankWindow": 20, "rankMinObs": 20}
+    assert pit_rules(rules) == rules
+    for days in (0, 21):
+        with pytest.raises(ValueError, match="rankMinObs must be from 1 to rankWindow"):
+            pit_rules({**rules, "rankMinObs": days})
+    with pytest.raises(ValueError, match="rankWindow must be a window of 1 session or more, got 0"):
+        pit_rules({**rules, "rankWindow": 0})

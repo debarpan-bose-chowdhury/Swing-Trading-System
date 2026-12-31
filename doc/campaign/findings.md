@@ -130,6 +130,30 @@ A new angle: one wrong value at a time in each settings file, broken files, inpu
 The rerun on the fixed code passed all but S3-EVF-007, whose own test file was wrong: the evaluator takes a block whole, and the case gave one
 key of `pass`. The case is corrected.
 
+## Suite 4 (run on Beast 2026-12-30: 500 cases, 455 passed, 45 defects)
+
+Angle: spoiled answers from the outside sources, records the layers keep, odd calls of the read interfaces, and layers that must agree.
+
+| Cases | What was wrong |
+|---|---|
+| S4-LST-003 to 005, S4-ACT-005, 006, 010, S4-NWS-010 | A page, a renamed column or an answer without its data was read as "no stocks", "no actions" or "nothing found". |
+| S4-SUB-003, 005, 006, 017 | "Rs 1,100" was a dividend of Rs 1; the second dividend of a line was lost; "Spin Off" was no demerger. |
+| S4-BHV-024, 025, S4-IDX-013 | A file cut off in its last row gave half a row or a traceback. The whole file is refused now and asked for again. |
+| S4-CAP-004, 005, S4-TRI-003, S4-SRV-006, S4-SMA-029, S4-BRK-028, 043 | `nan`, infinity, true and 99:99:99 were kept as a market cap, an index value, a band, a lot, a price or a time. |
+| S4-ACT-007, 008, S4-CAP-016, 017, S4-HOL-006, S4-SMA-010, 028, S4-BRK-002, 003 | An answer of another shape ended in a traceback, not in the source's error. |
+| S4-CAP-019, 020 | The market cap zip was fetched from any address the list named, also without encryption. Only NSE's own site over https is asked. |
+| S4-BHV-005, S4-ACT-011, S4-EVT-007, S4-BRK-006, S4-NWS-005 | A space after a name made a second stock, a null name a stock called None; the status text "false" was a success; one bad date hid every headline. |
+| S4-MEM-014 to 016, S4-EVT-013, S4-RSK-012 | Portfolios `Live` and `live` shared one memory file (the second name is refused now); impossible days, a withdrawal below zero and a review with NaN were taken. |
+| S4-ASK-018, S4-SDK-019 | `rankMinObs` above `rankWindow` gave empty groups; a no-trade band of NaN was off without a word. |
+| S4-AGL-007 | The daily run looked back a fixed time for a stock's usual traded value, the backtest as far as it needs. The daily run does the same now. |
+
+The rerun on the fixed code passed all but S4-ASK-017: a ranking window of 0 was refused by the new check, but in the name of `rankMinObs`.
+It names `rankWindow` now.
+
+The new code was run on NSE's real answers (stock list, holidays, market caps, and the corporate actions of 2007 to 2026): all read. It reads
+194 of 38,982 action texts otherwise than the old code, each a line with two dividends or more. The store held only the first of them
+(TCS on 17 January 2025: Rs 10 of Rs 76). Twelve of those texts ("Dividend - Final Rs 5 And Special Rs 2.50") were found by this check, not by a case.
+
 ## Checks with no finding
 
 - All 11 locks: every package comes from PyPI, every file has a hash, and `uv lock --check` passes for each.

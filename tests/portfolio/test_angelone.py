@@ -191,3 +191,10 @@ class CallTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_a_false_status_in_text_and_prices_no_share_has_are_not_taken():
+    """Suite 4: the text "false" counted as success; True and 1e300 as prices."""
+    row = {"tradingsymbol": "AAA-EQ", "exchange": "NSE"}
+    assert broker.last_prices([[{**row, "ltp": True}], [{**row, "ltp": 1e300}], [{**row, "ltp": "12.5"}]], {"AAA"}) == {"AAA": 12.5}
+    assert [bool(broker.TIME.fullmatch(t)) for t in ("09:15:00", "23:59:59", "99:99:99", "midnight", "24:00:00")] == [True, True, False, False, False]

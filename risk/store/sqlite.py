@@ -107,6 +107,10 @@ def _row_hash(prev: str, row: Mapping[str, object]) -> str:
     return hashlib.sha256((prev + _canonical(row)).encode("utf-8")).hexdigest()
 
 
+def _no_constant(name: str) -> None:
+    raise ValueError(f"{name} is no JSON number")
+
+
 class RiskStore:
     """risk.sqlite at a home: accepted versions and reviews, append-only under a hash chain per table."""
 
@@ -348,7 +352,7 @@ class RiskStore:
         """Appends one portfolio's review of one session in one run. The same review again adds nothing; a different one for the
         same portfolio, session and run is Refused. ValueError when review_json is not a JSON object."""
         try:
-            doc = json.loads(review_json)
+            doc = json.loads(review_json, parse_constant=_no_constant)
         except ValueError as exc:
             raise ValueError(f"review of {portfolio} {asof}: not valid JSON ({exc})") from None
         if not isinstance(doc, dict):

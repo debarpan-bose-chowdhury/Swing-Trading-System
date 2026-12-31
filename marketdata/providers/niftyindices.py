@@ -13,6 +13,7 @@ The name asked is the index's own (e.g. NIFTY 50); the TRI_COLS frame carries it
 
 import json
 import logging
+import math
 from collections.abc import Iterable
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -76,7 +77,7 @@ class NiftyIndices:
         except (ValueError, KeyError, TypeError) as exc:
             raise SourceError(NAME, f"TRI answer unreadable: {type(exc).__name__}") from None
         df = _frame(name, dates, values.to_numpy(dtype=float))
-        return df[(df.date >= first.isoformat()) & (df.date <= stop.isoformat()) & (df.value > 0)]
+        return df[(df.date >= first.isoformat()) & (df.date <= stop.isoformat()) & df.value.between(0, math.inf, inclusive="neither")]
 
     def _post(self, body: dict) -> dict | list:
         """The answer of the first of self.urls that answers with JSON body_error accepts (a list of objects, or a dict holding "d"); a rate limit
@@ -163,7 +164,7 @@ def import_tri_csv(path: Path, name: str = "NIFTY 50") -> pd.DataFrame:
         raise ValueError(f"{path}: {e}") from None
     df = pd.DataFrame({"Date": dates,
                        "Close": pd.to_numeric(raw[close].astype(str).str.replace(",", "").str.strip(), errors="coerce")})
-    bad = df[~(df.Close > 0)]
+    bad = df[~df.Close.between(0, math.inf, inclusive="neither")]
     if len(bad):
         raise ValueError(f"{path}: no usable close on {bad.Date.iloc[0]} ({len(bad)} row(s))")
     df = df.drop_duplicates().sort_values("Date", ignore_index=True)

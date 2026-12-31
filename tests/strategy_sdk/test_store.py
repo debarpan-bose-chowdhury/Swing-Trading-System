@@ -138,3 +138,17 @@ def home_with_strategy(tmp_path):
     home.mkdir()
     write(home, "rotation")
     return home
+
+
+def test_a_second_portfolio_differing_only_in_capitals_and_a_day_that_is_none_are_refused(tmp_path):
+    """Suite 4: Windows keeps one file for both names, so each overwrote the other's memory."""
+    store = StateStore(tmp_path)
+    save = lambda name="live", day="2026-12-28": store.save(name, "mom", "mom.weekly", "1.0.0", day, {}, {"n": 2}, {}, {})
+    save()
+    with pytest.raises(StateInvalid, match="differs only in capitals"):
+        save("Live")
+    with pytest.raises(StateInvalid, match="ISO date"):
+        save(day="2026-02-30")
+    with pytest.raises(StateInvalid, match="ISO date"):
+        store.load("live", "mom", "mom.weekly", "1.0.0", "29-12-2026")
+    assert store.load("live", "mom", "mom.weekly", "1.0.0", "2026-12-29").state == {"n": 2}

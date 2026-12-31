@@ -102,7 +102,7 @@ class AngelOne:
             raise BrokerError("RATE_LIMITED" if RATE_TEXT in r.text.lower() else f"HTTP_{r.status_code}", route) from None
         if not isinstance(data, dict):  # JSON but not an object (a list, a text, a number): not a SmartAPI reply
             raise BrokerError("NOT_AN_OBJECT", route)
-        if not data.get("status"):
+        if data.get("status") is not True:  # the text "false" is no success
             raise BrokerError(str(data.get("errorcode") or f"HTTP_{r.status_code}"), route)
         return data.get("data")
 
@@ -143,7 +143,7 @@ class AngelOne:
                     self.sleep(self.c["loginRetryGapSeconds"])
                     continue
                 raise LoginFailed(f"broker login failed: {e.code}") from None
-            if not data or not data.get("jwtToken"):
+            if not isinstance(data, dict) or not data.get("jwtToken"):
                 raise LoginFailed("broker login returned no token")
             self.jwt = data["jwtToken"]  # kept in memory only
             return
@@ -189,6 +189,7 @@ class AngelOne:
 SERIES_SUFFIX = re.compile(r"-[A-Z]{2}$")  # Angel One trading symbols carry the series, e.g. TATASTEEL-EQ
 
 
+TIME = re.compile(r"([01]\d|2[0-3]):[0-5]\d:[0-5]\d")
 LARGEST = 1e12  # no quantity or price comes near it; a bigger number would overflow an average or a value
 
 
@@ -270,7 +271,7 @@ def tradebook_rows(rows: list[dict], day: str, known: Container[str]) -> list[di
         fid = str(r["fillid"] or "") or hashlib.sha256(f"{r['orderid']}|{when}|{qty}|{price}".encode()).hexdigest()[:16]
         symbol = str(r["tradingsymbol"])
         fill = {"key": f"FILL-{day}-{fid}", "day": day, "ticker": ticker, "broker_symbol": symbol, "side": side,
-                "qty": qty, "price": price, "fill_time": f"{day}T{when}+05:30" if len(when) == 8 else "", "order_id": str(r["orderid"] or ""),
+                "qty": qty, "price": price, "fill_time": f"{day}T{when}+05:30" if TIME.fullmatch(when) else "", "order_id": str(r["orderid"] or ""),
                 "exchange": exchange, "segment": instruments.segment(exchange, str(r.get("instrumenttype") or ""), symbol, delivery)}
         if instruments.is_derivative(ticker):
             fill["expiry"] = instruments.expiry(r.get("expirydate"), symbol)
@@ -359,14 +360,14 @@ def last_prices(replies: list[list[dict]], known: Container[str]) -> dict[str, f
     out: dict[str, float] = {}
     for rows in replies:
         for row in rows:
-            if not row.get("tradingsymbol") or row.get("ltp") in (None, ""):
+            if not row.get("tradingsymbol") or row.get("ltp") in (None, "") or isinstance(row["ltp"], bool):
                 continue
             try:
                 price = float(row["ltp"])
             except (TypeError, ValueError):
                 continue
             exchange = str(row.get("exchange") or "NSE").upper()
-            if not math.isfinite(price) or price < 0 or (price == 0 and exchange not in instruments.DERIVATIVE_EXCHANGES):
+            if not 0 <= price <= LARGEST or (price == 0 and exchange not in instruments.DERIVATIVE_EXCHANGES):
                 continue
             name = (instruments.contract(exchange, str(row["tradingsymbol"])) if exchange in instruments.DERIVATIVE_EXCHANGES
                     else nse_symbol(str(row["tradingsymbol"]), known))

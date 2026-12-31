@@ -8,9 +8,12 @@ any other refusal, marks the host refused. The cookies go only to a source that 
 
 import contextlib
 import time
+from collections.abc import Callable, Iterable
+from typing import Any
 
 import requests
 
+from news.core.models import Item
 from news.errors import Unavailable
 
 TIMEOUT = 20
@@ -22,6 +25,19 @@ HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/
 _last: dict[str, float] = {}
 _refused: dict[str, int] = {}  # host -> the status it refused with, for the rest of this process
 _cookies = requests.cookies.RequestsCookieJar()  # what a home page set, sent back on every later call of this process
+
+
+def readable(rows: Iterable, read: Callable[[Any], Item]) -> list[Item]:
+    """read(row) of each row that reads: one bad date must not hide the others. When none does, the last row's error."""
+    out, error = [], None
+    for row in rows:
+        try:
+            out.append(read(row))
+        except (KeyError, TypeError, ValueError) as e:
+            error = e
+    if error and not out:
+        raise error
+    return out
 
 
 def _call(url: str, pause: float, cookies: requests.cookies.RequestsCookieJar | None) -> requests.Response:

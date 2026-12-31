@@ -19,7 +19,7 @@ NO_LISTS = Surveillance(asof=None, exit_lists=MappingProxyType({}), entry_blocke
 class Prices:
     """For the tickers asked: the session's raw close (left out when the store has no row for it), the last raw close before the
     session (however long ago: left out only when the stock never traded before it) and ADV (median of close x volume over the
-    last adv_days rows up to the session, inside the window read)."""
+    last adv_days traded rows up to the session, however long ago, as the backtest's)."""
 
     closes: Mapping[str, float]
     last: Mapping[str, float]
@@ -43,21 +43,20 @@ def unknown_symbols(tickers: Iterable[str]) -> list[str]:
 
 
 def prices(view: MarketData, tickers: Iterable[str], asof: str, adv_days: int) -> Prices:
-    """Prices of tickers on asof from view (cut at asof). The window read is adv_days x 3 + 30 calendar days, so a stock that did
-    not trade on some sessions still has up to adv_days rows; a ticker with no close in it (suspended for months) gets its last
-    close from a read of its whole history, so a holding is valued at its last traded close, never at its average cost."""
+    """Prices of tickers on asof from view (cut at asof). The window read is adv_days x 3 + 30 calendar days; a ticker with
+    fewer than adv_days traded rows in it (suspended for months, or new) is read over its whole history, so a holding is valued at its last
+    traded close, never at its average cost, and its ADV is the backtest's."""
     names = sorted(set(tickers))
     if not names:
         return Prices(MappingProxyType({}), MappingProxyType({}), MappingProxyType({}))
     start = (date.fromisoformat(asof) - timedelta(days=adv_days * 3 + 30)).isoformat()
-    bars = view.bars(names, start=start, end=asof, adjust="raw")
-    bars = _traded(bars)
+    bars = _traded(view.bars(names, start=start, end=asof, adjust="raw"))
+    rows = bars.symbol.value_counts()
+    short = [t for t in names if rows.get(t, 0) < adv_days]
+    if short:
+        bars = pd.concat([bars[~bars.symbol.isin(short)], _traded(view.bars(short, start=None, end=asof, adjust="raw"))])
     today = bars[bars.date == asof]
     before = bars[bars.date < asof].groupby("symbol").tail(1)
-    stale = sorted(set(names) - set(bars.symbol))
-    if stale:  # no close in the window: the last one in the whole history
-        older = _traded(view.bars(stale, start=None, end=asof, adjust="raw"))
-        before = pd.concat([before, older[older.date < asof].groupby("symbol").tail(1)])
     window = bars.groupby("symbol").tail(adv_days)
     adv = (window.close * window.volume).groupby(window.symbol).median()
     return Prices(_floats(today.symbol, today.close), _floats(before.symbol, before.close), _floats(adv.index, adv))

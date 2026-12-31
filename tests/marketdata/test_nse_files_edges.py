@@ -8,7 +8,7 @@ import pytest
 
 from marketdata.core.calendar import Calendar
 from marketdata.errors import NoData, NotPublished, SourceError
-from marketdata.providers import nse_files
+from marketdata.providers import nse_bhav, nse_files
 from marketdata.providers.nse_bhav import parse_index
 from marketdata.providers.nse_files import NseFiles
 from tests.marketdata import contract
@@ -172,3 +172,16 @@ def test_a_file_of_another_session_is_not_read_month_first():
     text = b"Index Name,Index Date,Open Index Value,High Index Value,Low Index Value,Closing Index Value\nNifty 50,03-02-2026,1,2,0.5,1.5\n"
     with pytest.raises(ValueError, match="holds dates"):
         parse_index(text, "2026-03-02")
+
+
+def test_a_file_cut_in_its_last_row_is_refused_and_a_name_with_a_space_is_one_stock():
+    """Suite 4: pandas fills the missing cells of a short row, so the last stock got half a row."""
+    head = "TradDt,TckrSymb,SctySrs,OpnPric,HghPric,LwPric,ClsPric,PrvsClsgPric,TtlTradgVol,TtlTrfVal,ISIN"
+    row = "2026-12-29,{0},{1},10,10,10,10,10,100,1000,INE1"
+    with pytest.raises(ValueError, match="cut short"):
+        nse_bhav.parse_bhav("\n".join([head, row.format("AAA", "EQ"), "2026-12-29,BBB,EQ,20,2"]).encode(), "2026-12-29")
+    with pytest.raises(ValueError, match="cut short"):
+        columns = "Index Name,Index Date,Open Index Value,High Index Value,Low Index Value,Closing Index Value"
+        nse_bhav.parse_index(f"{columns}\nNifty 50,29-12-2026,5,5,5,5\nNifty Ba".encode(), "2026-12-29")
+    got = nse_bhav.parse_bhav("\n".join([head, row.format("AAA ", "BE"), row.format("AAA", "EQ")]).encode(), "2026-12-29")
+    assert got[["symbol", "series"]].to_numpy().tolist() == [["AAA", "EQ"]]

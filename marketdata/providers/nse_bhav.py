@@ -6,6 +6,7 @@ kept series winning when a symbol trades in two, a two-digit year read as such (
 without ISIN. A file's format is told from its header, so a cached or local file needs no date rule.
 """
 
+import csv
 import io
 import re
 from datetime import date, datetime
@@ -166,6 +167,11 @@ def _numbers(col: pd.Series) -> np.ndarray:
 
 
 def _read(text: bytes) -> pd.DataFrame:
+    """The file's cells as text. ValueError when a row has fewer cells than the header: the file was cut off, so more may be missing."""
+    rows = csv.reader(io.StringIO(text.decode("utf-8-sig")))  # pandas fills a short row's missing cells without a word
+    width = len(next(rows, []))
+    if short := next((row for row in rows if row and len(row) < width), None):
+        raise ValueError(f"cut short: the row {','.join(short)[:60]!r} has {len(short)} of {width} cells")
     df = pd.read_csv(io.BytesIO(text), dtype=str, keep_default_na=False, encoding="utf-8-sig")
     df.columns = [str(c).strip() for c in df.columns]
     return df
@@ -183,13 +189,13 @@ def parse_bhav(text: bytes, day: str) -> pd.DataFrame:
     if missing:
         raise ValueError(f"columns not found in the file: {', '.join(missing)} (file has {list(df.columns)[:12]})")
     series = df[c["series"]].str.strip()
-    df = df.assign(kept_series=series, kept_rank=series.map({s: i for i, s in enumerate(SERIES_KEEP)}))
+    df = df.assign(**{c["symbol"]: df[c["symbol"]].str.strip()}, kept_series=series, kept_rank=series.map({s: i for i, s in enumerate(SERIES_KEEP)}))
     df = df[df["kept_rank"].notna()].sort_values("kept_rank", kind="stable")
     df = df.drop_duplicates([c["symbol"], date_col], keep="first").sort_values(c["symbol"], kind="stable")
     dates = _to_iso(df[date_col].str.strip(), date_fmt) if len(df) else pd.Series([], dtype=object)
     if len(df) and set(dates) != {day}:
         raise ValueError(f"file for {day} holds dates {sorted(set(dates))[:3]}")
-    out = pd.DataFrame({"symbol": df[c["symbol"]].str.strip().to_numpy(dtype=object), "date": np.full(len(df), day, dtype=object)})
+    out = pd.DataFrame({"symbol": df[c["symbol"]].to_numpy(dtype=object), "date": np.full(len(df), day, dtype=object)})
     for k in PRICES:
         out[k] = _numbers(df[c[k]])
     out["open_interest"] = np.nan
