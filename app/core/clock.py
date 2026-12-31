@@ -10,9 +10,8 @@ def iso(d: date) -> str:
 
 
 def is_date(v) -> bool:
-    """Whether v (any value, read as text) is an ISO date."""
+    """Whether v (any value, read as text) is a YYYY-MM-DD date (fromisoformat alone also reads 20261230 and week dates)."""
     try:
-        date.fromisoformat(str(v))
-        return True
+        return date.fromisoformat(str(v)).isoformat() == str(v)
     except ValueError:
         return False

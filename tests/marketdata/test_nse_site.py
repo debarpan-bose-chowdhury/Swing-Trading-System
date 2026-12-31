@@ -2,8 +2,10 @@
 
 import io
 import json
+import re
 import time
 import zipfile
+from datetime import UTC, datetime
 
 import pytest
 
@@ -345,10 +347,11 @@ def test_parse_subject(subject, face_value, want):
 def test_parse_subject_is_linear_on_long_subjects():
     """The split and % patterns backtracked super-linearly: "from 1 " repeated with no "to", a long run of digits with no %, or a
     "from" followed by many spaces took seconds at these sizes. Each subject must now parse in well under a second."""
-    for subject in ("split " + "from 1 " * 20_000, "dividend " + "1" * 50_000, "split from" + " " * 50_000 + "x", "dividend" + " 1" * 30_000):
-        start = time.perf_counter()
+    for subject in ("split " + "from 1 " * 20_000, "dividend " + "1" * 50_000, "split from" + " " * 50_000 + "x", "dividend" + " 1" * 30_000,
+                    "dividend 1" + " " * 50_000 + "x", "(" + "dividend " * 10_000):
+        start = time.process_time()  # not the clock: a busy machine is no slow pattern
         assert parse_subject(subject, 10.0) == []
-        assert time.perf_counter() - start < 1.0, subject[:20]
+        assert time.process_time() - start < 1.0, subject[:20]
 
 
 @pytest.mark.parametrize(("subject", "want"), [
@@ -399,3 +402,48 @@ def test_no_actions_are_no_error_and_an_action_without_a_name_is_left_out():
 
 def test_number_reads_no_nan_and_no_infinity():
     assert [number(x) for x in ("1,234.5", "5%", "nan", "inf", "-", "")] == [1234.5, 5.0, None, None, None, None]
+
+
+@pytest.mark.parametrize(("subject", "face_value", "want"), [
+    ("Agm/Div-Rs.4.50 Per Share", 10.0, [("dividend", 4.5)]),
+    ("2nd Int Div-Rs.4/- Per Shpurpose Revised", 2.0, [("dividend", 4.0)]),
+    ("Dividend - Rs12 Per Share", 2.0, [("dividend", 12.0)]),
+    ("Interim Dividend 3 Per Share", 1.0, [("dividend", 3.0)]),
+    ("Annual General Meeting/Dividend - Rs 15 Per Share Special Dividend 15 Per Share", 5.0, [("dividend", 15.0)] * 2),
+    ("Interim Divided - Rs 1.50/- Per Share", 10.0, [("dividend", 1.5)]),
+    ("Agm/Div-145%+Spl Div-400%", 5.0, [("dividend", 7.25), ("dividend", 20.0)]),
+    ("Agm/Div-Fin Rs.7+Spl Rs.5", 10.0, [("dividend", 7.0), ("dividend", 5.0)]),
+    ("Div-Fin Rs.12.5+Int Rs.9 Purpose Revised", 1.0, [("dividend", 12.5), ("dividend", 9.0)]),
+    ("Agm/Div-Fin 1.40+Spl 0.40", 2.0, [("dividend", 1.4), ("dividend", 0.4)]),
+    ("Finaldiv.-10%+Spl.Div.-5%", 10.0, [("dividend", 1.0), ("dividend", 0.5)]),
+    ("Agm/Div Fin-20% + Spl-10%", 10.0, [("dividend", 2.0), ("dividend", 1.0)]),
+    ("Fv Spl-Rs10tore1/Div-1.50", 1.0, [("split", 10.0), ("dividend", 1.5)]),
+    ("Bonus 1:1 / Face Value Split From 10/- To Face Value 2/-", 2.0, [("split", 5.0), ("bonus", 2.0)]),
+    ("Demerger Of Cement Division Rs 10", 10.0, [("demerger", None)]),  # a division is no dividend
+    ("Interim Dividend", 10.0, []),
+    ("2nd Interim Dividend", 10.0, []),  # the 2 is no amount
+])
+def test_the_short_wordings_are_read(subject, face_value, want):
+    """Suite 5: 1,536 of NSE's rows since 2007 were read as nothing or in part, mostly in the short forms used until 2012."""
+    assert parse_subject(subject, face_value) == want
+
+
+def test_a_percent_dividend_is_of_the_face_value_on_its_day():
+    """NSE lists today's face value with every old row: LUPIN's 100% of 2008, on Rs 10, was read as Rs 2."""
+    rows = [
+        {"symbol": "LUPIN", "series": "EQ", "faceVal": "2", "exDate": "11-Jul-2008", "subject": "Agm/Div-50% + Spl Div-50%"},
+        {"symbol": "BATA", "series": "EQ", "faceVal": "5", "exDate": "11-Jul-2008", "subject": "Dividend-20%"},
+        {"symbol": "LUPIN", "series": "EQ", "faceVal": "2", "exDate": "30-Aug-2010", "subject": "Face Value Split From Rs 10 To Rs 2"},
+    ]
+    asked = []
+
+    class Http:
+        def get(self, url):
+            asked.append(url)
+            days = [datetime.strptime(d, "%d-%m-%Y") for d in re.findall(r"_date=([\d-]+)", url)]
+            return json.dumps([r for r in rows if days[0] <= datetime.strptime(r["exDate"], "%d-%b-%Y") <= days[1]]).encode()
+
+    site = NseSite(Http(), calendar=Calendar({}), now=lambda: datetime(2010, 12, 31, tzinfo=UTC))
+    got = {a.symbol: a.amount for a in site.actions("2008-01-01", "2008-12-31", None)}
+    assert got == {"LUPIN": 10.0, "BATA": 1.0}
+    assert len(asked) == 4  # the year itself, then 2008 to 2010 once for both

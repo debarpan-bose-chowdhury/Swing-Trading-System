@@ -124,7 +124,7 @@ def safe_path(path: str | Path) -> Path:
     """Resolve path and require it to stay inside the working directory."""
     base = os.path.realpath(os.getcwd())
     full = os.path.realpath(os.path.join(base, path))
-    if os.path.commonpath([full, base]) != base:
+    if not Path(full).is_relative_to(base):  # another drive too, where commonpath raises
         raise ValueError(f"path escapes the working directory: {path}")
     return Path(full)
 

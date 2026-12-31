@@ -347,6 +347,14 @@ class RunStageTests(Env):
             live_common.write_status(self.cfg, r, datetime(2026, 9, 25, 21, 45, tzinfo=IST))
         self.assertEqual(set(self.status()), {"surveillance", "run", "evaluate"})
 
+    def test_a_spoiled_status_file_is_written_new(self):
+        path = live_common.risk_dir(self.cfg) / "risk_status.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        for spoiled in ("[1, 2]", '{"run": null}'):
+            path.write_text(spoiled)
+            live_common.write_status(self.cfg, Report("run", keep=("lastGoodAsOf",)), datetime(2026, 9, 25, 21, 45, tzinfo=IST))
+            self.assertEqual(self.status()["run"]["status"], "ok")
+
     def test_a_line_break_in_any_digest_entry_cannot_add_a_line(self):
         """A strategy's warning or error text reaches the digest as it is: a line break in it (any kind) becomes a space."""
         r = Report("run")

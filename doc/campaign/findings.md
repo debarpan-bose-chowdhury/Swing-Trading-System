@@ -154,6 +154,29 @@ The new code was run on NSE's real answers (stock list, holidays, market caps, a
 194 of 38,982 action texts otherwise than the old code, each a line with two dividends or more. The store held only the first of them
 (TCS on 17 January 2025: Rs 10 of Rs 76). Twelve of those texts ("Dividend - Final Rs 5 And Special Rs 2.50") were found by this check, not by a case.
 
+## Suite 5 (run on Beast 2026-12-31: 500 cases, 448 passed, 52 defects)
+
+Angle: the parts asked alone. The Engine's own pieces, NSE's old wordings, the health contract, the tuning space, the portfolio's
+arithmetic and copies, and the backtest's clock, orders, holdout, feed and report.
+
+| Cases | What was wrong |
+|---|---|
+| S5-WRD-001 to 033 | NSE's short forms ("Agm/Div-Rs.4.50 Per Sh", "Bon", "Fv Spl"), "Rs12" without a space and a dividend without "Rs" were read as nothing or in part. |
+| S5-HLD-010, 011 | A holdout start written "11-12-2024", or empty, was taken: as text it lies before every day. |
+| S5-FOL-008 to 010 | A signal file without its orders ended in a bare KeyError; a part of a share was cut to a whole one. |
+| S5-WOR-003 | The return index fell back to 1.0 after all the money was taken out and some paid in again: a drawdown that never was. |
+| S5-WIN-003 | A Saturday session's last try was Sunday 07:00, though Friday's task repeats until Monday 08:00. |
+| S5-CPY-008 | `unrealised_pct` in `holdings.csv` was a fraction with two decimals, `pl_pct` in the journal a percentage. Both are percentages now. |
+| S5-HRD-011 to 013, 015, S5-STA-007, 008 | A health answer or a status file of another shape was taken (NaN, a key given twice) or ended in a traceback. |
+| S5-WIN-014, S5-EHM-015, S5-PAG-009, 010, S5-SPC-014 | 20261230 passed as a date; a path on another drive gave an unclear error; "nan" and "-0" on the page; a NaN bound never bound. |
+
+The new reader was run on NSE's 38,982 action rows of 2007 to 2026: 1,536 give more than before, and none gives anything else. 47 rows that
+name one still give nothing: they tell no amount, misprint it, or hand out debentures, preference shares or DVRs.
+
+Found beside the cases, while the stored dividends were checked: NSE gives each stock's face value of today in every row, so a dividend
+told in percent (most of 2007 to 2009) of a share split since was stored 2, 5 or 10 times too low. The reader now takes the face value
+of the day, from the first split after it. Two of the new wordings' patterns went slow on a very long line; they no longer do.
+
 ## Checks with no finding
 
 - All 11 locks: every package comes from PyPI, every file has a hash, and `uv lock --check` passes for each.

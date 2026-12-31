@@ -43,3 +43,9 @@ def test_flow_between_takes_the_window_after_the_previous_run():
 def test_positions_value_names_tickers_without_a_close():
     total, missing = positions_value({"A": 10, "B": 2}, {"A": 5.0}, {"B": 7.0})
     assert (total, missing) == (64.0, ["B"])
+
+
+def test_the_index_carries_on_after_all_the_money_was_taken_out():
+    out, _ = nav_row("2026-01-02", 0.0, 0.0, -130000.0, prev(130000.0, 1.3))
+    assert (out["nav"], out["twr_index"]) == (0.0, 1.3)
+    assert nav_row("2026-01-05", 0.0, 50000.0, 50000.0, out)[0]["twr_index"] == 1.3

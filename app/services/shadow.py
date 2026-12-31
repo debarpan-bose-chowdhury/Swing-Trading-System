@@ -38,9 +38,16 @@ def seed(live_book: Book, asof: str) -> None:
         portfolio_api.seed(rec, live_book, asof, is_date)
 
 
+def _shares(qty: object) -> int:
+    """qty as whole shares; ValueError for a part of a share or anything that is no number."""
+    if isinstance(qty, bool) or not isinstance(qty, (int, float)) or qty != qty // 1:
+        raise ValueError(f"qty {qty!r} is no whole number of shares")
+    return int(qty)
+
+
 def pending(folder: Path, asof: str, carry: int) -> list[portfolio_api.Pending]:
     """The orders of the portfolio's earlier signal files (folder/signals) in file order, for the portfolio layer to fill on asof. A
-    file of the carry window that cannot be read is a ValueError: its orders would never be filled."""
+    file of the carry window that cannot be read, and any file whose orders do not read, is a ValueError: they would never be filled."""
     out = []
     for f in sorted(f for f in (folder / "signals").glob("signals_*.json") if "superseded" not in f.name):
         sig = read_json_or_none(f)
@@ -50,7 +57,11 @@ def pending(folder: Path, asof: str, carry: int) -> list[portfolio_api.Pending]:
                              "folder to drop its orders")
         if not sig:
             continue
-        out += [portfolio_api.Pending(sig["asOf"], sig["executionDate"], a["ticker"], a["side"], int(a["qty"]), a["bucket"]) for a in sig["actions"]]
+        try:
+            out += [portfolio_api.Pending(sig["asOf"], sig["executionDate"], a["ticker"], a["side"], _shares(a["qty"]), a["bucket"]) for a in sig["actions"]]
+        except (KeyError, TypeError, ValueError) as e:
+            why = f"no {e}" if isinstance(e, KeyError) else str(e)
+            raise ValueError(f"{f}: its orders do not read ({why}): restore the file, or move it out of the folder to drop its orders") from None
     return out
 
 

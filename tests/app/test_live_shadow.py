@@ -2,7 +2,9 @@
 store dividends, independence, idempotence; and through the daily run, the shadow following the live entry with its own memory."""
 
 import json
+import tempfile
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 
 import pandas as pd
@@ -183,6 +185,21 @@ class FillTests(ApplyEnv):
         self.signals_file("2026-09-01", "2026-09-02", [act("XYZ", "SELL", 40)])  # far outside the retry window
         pf, _ = self.apply()
         self.assertEqual(len(pf.book), 1)
+
+
+class PendingTests(unittest.TestCase):
+    def test_a_signal_file_whose_orders_do_not_read_is_refused_by_name(self):
+        action = {"ticker": "A", "side": "BUY", "bucket": "LargeCap", "qty": 10}
+        head = {"asOf": "2026-09-24", "executionDate": "2026-09-25"}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "signals" / "signals_2026-09-24.json"
+            path.parent.mkdir()
+            for doc in (head, [1], *(head | {"actions": [action | {"qty": q}]} for q in (10.9, "10", True, None))):
+                path.write_text(json.dumps(doc))
+                with self.assertRaisesRegex(ValueError, "signals_2026-09-24.json: its orders do not read"):
+                    shadow.pending(Path(tmp), "2026-09-25", 5)
+            path.write_text(json.dumps(head | {"actions": [action]}))
+            self.assertEqual([p.qty for p in shadow.pending(Path(tmp), "2026-09-25", 5)], [10])
 
 
 class ShadowRunTests(DailyEnv):

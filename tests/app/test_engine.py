@@ -21,7 +21,7 @@ from app import api, cli
 from app.adapters import processes, schedule
 from app.adapters.strategy_process import MAX_MESSAGE, receive, send
 from app.core import home, window
-from app.core.clock import IST
+from app.core.clock import IST, is_date
 from app.files import safe_path
 from tests.strategy_home import accept_sample, home_with_sample
 
@@ -452,3 +452,12 @@ def test_the_boot_time_without_a_boot_clock(monkeypatch):
     monkeypatch.setattr(fileio.os, "name", "nt")
     monkeypatch.setattr("ctypes.WinDLL", lambda name, **kw: FakeDll(GetTickCount64=60_000), raising=False)
     assert abs(fileio._boot_time() - (time_module.time() - 60)) < 5
+
+
+def test_a_path_on_another_drive_is_refused_as_outside():
+    with pytest.raises(ValueError, match="path escapes"):
+        safe_path("Q:/x.json" if os.name == "nt" else "/x.json")
+
+
+def test_only_a_day_with_its_dashes_is_a_date():
+    assert is_date("2026-12-30") and not any(is_date(v) for v in ("20261230", "2026-W53-3", "2026-02-30", "", None))

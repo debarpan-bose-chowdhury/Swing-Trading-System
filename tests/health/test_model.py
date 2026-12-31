@@ -77,3 +77,18 @@ def test_check_and_report_write_the_contract():
     c = Check("store", "ready", Status.FAILED, "missing", {"n": 1})
     assert c.to_dict() == check("store", "ready", "failed", "missing", {"n": 1})
     assert LayerReport("news", "ci", (c,)).to_dict()["schema"] == "health/1"
+
+
+@pytest.mark.parametrize(("text", "why"), [
+    ('{"a": 1, "a": 2}', "a: given twice"), ('{"a": NaN}', "NaN is no number"), ("[" * 200_000, "nested too deeply"),
+])
+def test_json_that_is_not_plain_is_malformed(text, why):
+    with pytest.raises(Malformed, match=why):
+        parse(text, "risk", "ci", False)
+
+
+def test_a_status_that_is_a_list_is_malformed():
+    check = {"name": "x", "tier": "ready", "status": ["ok"], "detail": "", "data": {}}
+    doc = {"schema": "health/1", "layer": "risk", "mode": "ci", "checks": [check], "paths": []}
+    with pytest.raises(Malformed, match="status"):
+        parse(json.dumps(doc), "risk", "ci", False)

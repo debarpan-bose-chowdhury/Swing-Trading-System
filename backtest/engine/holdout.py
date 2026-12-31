@@ -18,6 +18,13 @@ class HoldoutError(RuntimeError):
     """A holdout opening that the lock refuses."""
 
 
+def _iso(v: object) -> bool:
+    try:
+        return isinstance(v, str) and date.fromisoformat(v).isoformat() == v
+    except ValueError:
+        return False
+
+
 class Holdout:
     """backtest/holdout.json: {"start": ISO date or null, "strategies": {name: [opening, ...]}}.
 
@@ -32,7 +39,10 @@ class Holdout:
         if not self.path.exists():
             return {"start": None, "strategies": {}}
         data = read_json(self.path)  # names the file on a parse error; a key named twice is refused
-        return {"start": data.get("start"), "strategies": data.get("strategies") or {}}
+        start = data.get("start")
+        if start is not None and not _iso(start):  # days are compared as text: "11-12-2024" is before every one of them
+            raise ValueError(f"{self.path}: start must be a YYYY-MM-DD date or null, got {start!r}")
+        return {"start": start, "strategies": data.get("strategies") or {}}
 
     def _save(self, data: dict) -> None:
         clean = {"start": data["start"],

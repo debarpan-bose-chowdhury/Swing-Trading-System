@@ -58,3 +58,7 @@ def test_write_reads_the_files_that_exist_in_order(tmp_path, monkeypatch):
 def test_a_value_of_another_type_is_shown_not_a_crash():
     page = daily.render("2026-09-25", [{**SIG, "cashReason": {"why": "<script>"}, "plan": {**SIG["plan"], "reason": 7}}], None, 300)
     assert "&lt;script&gt;" in page and "<script>" not in page
+
+
+def test_a_missing_number_is_empty_and_a_tiny_loss_is_zero():
+    assert [daily._cell(v) for v in (float("nan"), -0.00001, -0.5)] == ["", "0", "-0.5"]

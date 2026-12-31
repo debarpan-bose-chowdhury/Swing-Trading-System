@@ -345,6 +345,9 @@ class FinalAttemptTests(RunEnv):
         fri, thu = datetime(2026, 9, 25).date(), datetime(2026, 9, 24).date()
         self.assertTrue(run.final_attempt(cfg, datetime(2026, 9, 28, 7, 0, tzinfo=IST), fri))
         self.assertFalse(run.final_attempt(cfg, datetime(2026, 9, 28, 6, 59, tzinfo=IST), fri))
+        sat = datetime(2026, 9, 26).date()  # a Saturday session: Friday's task repeats until Monday
+        self.assertFalse(run.final_attempt(cfg, datetime(2026, 9, 27, 7, 30, tzinfo=IST), sat))
+        self.assertTrue(run.final_attempt(cfg, datetime(2026, 9, 28, 7, 0, tzinfo=IST), sat))
         self.assertTrue(run.final_attempt(cfg, datetime(2026, 9, 25, 7, 30, tzinfo=IST), thu))
         self.assertFalse(run.final_attempt(cfg, datetime(2026, 9, 24, 23, 45, tzinfo=IST), thu))
 

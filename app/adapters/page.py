@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import html
 import json
+import math
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
@@ -32,13 +33,14 @@ STYLE = ("body{font-family:system-ui,sans-serif;margin:24px;color:#222}h1{font-s
 
 
 def _cell(value: object) -> str:
-    """A table cell's text: numbers to 4 decimals at most, objects as compact JSON, None as empty."""
-    if value is None:
+    """A table cell's text: numbers to 4 decimals at most, objects as compact JSON, None and NaN as empty."""
+    if value is None or isinstance(value, float) and math.isnan(value):
         return ""
     if isinstance(value, bool):
         return "yes" if value else "no"
     if isinstance(value, float):
-        return f"{value:,.4f}".rstrip("0").rstrip(".")
+        text = f"{value:,.4f}".rstrip("0").rstrip(".")
+        return "0" if text == "-0" else text
     if isinstance(value, (dict, list)):
         return json.dumps(value, ensure_ascii=False, sort_keys=True)
     return str(value)

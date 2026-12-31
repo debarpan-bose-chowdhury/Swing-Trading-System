@@ -46,6 +46,8 @@ def test_holdings_and_lots_rows():
     b = book()
     view = view_of(b, "2025-03-01", {"A": 131.0})
     assert [(r["ticker"], r["qty"], r["close"], r["value"]) for r in exports.holdings_rows(view)] == [("A", 5, "131.00", "655.00")]
+    gain = 131.0 / view.holdings()["A"].avg_cost - 1
+    assert exports.holdings_rows(view)[0]["unrealised_pct"] == f"{gain * 100:.2f}"  # in percent, as the journal's pl_pct
     assert [(r["lot_id"], r["qty"], r["acquired"]) for r in exports.lot_rows(view, b)] == [("B2", 5, "2025-01-02")]
 
 
