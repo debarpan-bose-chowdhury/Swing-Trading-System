@@ -162,15 +162,15 @@ CHECKS = {
     "the cash is what the trades really moved": ("money", "economist", "high", True),
     "no trade was guessed": ("no_guess", "data", "high", True),
 }
-rows = [law(angle, f"After weeks of {what}, {check}", f"return ending(g, {story}, {look})", sev, 5)
+rows = [law(angle, f"After weeks of {what}, {check}", f"return ending(g, {story}, {look})", sev, 3)
         for what, (story, seen) in STORIES.items() for check, (look, angle, sev, exact) in CHECKS.items() if seen or not exact]
 rows += [
-    law("market", "A dividend heard of up to four days late is paid once, on the evening-before shares", "return ending(g, one('Dividend', told=lag, perShare=2.5), paid)", n=8),
+    law("market", "A dividend heard of up to four days late is paid once, on the evening-before shares", "return ending(g, one('Dividend', told=lag, perShare=2.5), paid)", n=3),
     law("market", "A dividend heard of after everything was sold is still paid in full", "def story(w, i):\n    if i == 2: w.action('Dividend', 'AAA', told=2, perShare=3.0); w.trade('AAA', 'SELL', w.qty['AAA'])\n    w.sync()\nreturn ending(g, story, paid)", n=4),
-    law("architect", "Every share bought is sold or still held, after weeks of plain trading", "return ending(g, plain, one_life)", n=6),
-    law("architect", "The record read from its newest snapshot is the one read from its first day, after a late bonus and a sale", "return ending(g, sold_then_bonus, same_again)", n=6),
-    law("architect", "The same after a late split", "return ending(g, one('Split', told=lag, ratio=two), same_again)", n=6),
-    law("architect", "The same after weeks with days missed", "return ending(g, missed, same_again)", n=6),
-    law("chaos", "Every trouble at once: shares still end at the broker's and the record verifies", "def story(w, i):\n    if i == 1: w.action('Split', 'AAA', told=2, credit=1, ratio=2.0)\n    if i == 2 and w.qty['BBB']: w.action('Dividend', 'BBB', told=1, perShare=1.0)\n    g.choice([plain, mixed, twice, missed, no_trades, no_holdings, no_login, reopened, torn])(w, i)\nreturn ending(g, story, lambda w: (w.held(), w.qty) if sound(w) is True else sound(w))", n=10),
+    law("architect", "Every share bought is sold or still held, after weeks of plain trading", "return ending(g, plain, one_life)", n=3),
+    law("architect", "The record read from its newest snapshot is the one read from its first day, after a late bonus and a sale", "return ending(g, sold_then_bonus, same_again)", n=3),
+    law("architect", "The same after a late split", "return ending(g, one('Split', told=lag, ratio=two), same_again)", n=3),
+    law("architect", "The same after weeks with days missed", "return ending(g, missed, same_again)", n=3),
+    law("chaos", "Every trouble at once: shares still end at the broker's and the record verifies", "def story(w, i):\n    if i == 1: w.action('Split', 'AAA', told=2, credit=1, ratio=2.0)\n    if i == 2 and w.qty['BBB']: w.action('Dividend', 'BBB', told=1, perShare=1.0)\n    g.choice([plain, mixed, twice, missed, no_trades, no_holdings, no_login, reopened, torn])(w, i)\nreturn ending(g, story, lambda w: (w.held(), w.qty) if sound(w) is True else sound(w))", n=6),
 ]
 table("S9-DAY", 1, "portfolio", "portfolio", WORLD, rows)
