@@ -80,7 +80,7 @@ for kind, name in WEEKS.items():
 ACTIONS = {"Split": "one('Split', ratio=two)", "Bonus": "one('Bonus', ratio=up)", "Dividend": "one('Dividend', perShare=2.0)", "late Bonus": "one('Bonus', ratio=up, told=lag)"}
 for kind, code in ACTIONS.items():
     for nights in (1, 3):
-        rows.append(few("market", f"A {kind} in the days a backup does not hold: the record comes to the broker's shares again", f"return after(g, lambda w: (shares(w), ok(w)) == ((w.qty, w.qty), True) or (shares(w), ok(w), w.reports[-1].lines), {code}, nights={nights}, before=4)"))
+        rows.append(few("market", f"A {kind} in the days a backup of {nights} night{'s' * (nights > 1)} earlier does not hold: the record comes to the broker's shares again", f"return after(g, lambda w: (shares(w), ok(w)) == ((w.qty, w.qty), True) or (shares(w), ok(w), w.reports[-1].lines), {code}, nights={nights}, before=4)"))
 table("S11-RST", 1, "portfolio", "portfolio", BACK, rows)
 
 FILES = RECORD + '''
