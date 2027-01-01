@@ -28,7 +28,7 @@ grace of `actionGraceDays` (default 10 calendar days):
 
 | State | When | What the sync does |
 |---|---|---|
-| `AWAITING_CREDIT` | the record holds the store's newest split or bonus for the ticker, Angel One shows the quantity before it, ex-date within the grace | nothing: the record is right and the broker is late |
+| `AWAITING_CREDIT` | the record holds the store's newest split or bonus for the ticker, Angel One shows the quantity before it or is short by exactly the new shares (1 Jan 2027: shares traded since the ex-date no longer hide the wait), ex-date within the grace | nothing: the record is right and the broker is late |
 | `CREDIT_OVERDUE` | the same, past the grace (never inferred: a recorded action explains the gap) | nothing booked (the shares are owed, not sold); the ticker is held back and the sync is partial, for Deba to ask Angel One. Only while no sync has seen the shares credited (the last sync waited for them, or none has run since the ex-date); after one has, the gap is a trade (29 Dec 2026: a sale missed years after a bonus was held back as a credit) |
 | `AWAITING_STORE` | Angel One shows a new quantity at the same holding value (within 1%) and the store has no action | nothing, for the grace counted from the first sync that saw it |
 | `INFERRED_SPLIT` | the store still has nothing after the grace | a `Split` sourced `BROKER_AVG`, dated the day the gap was first seen, at the ratio the broker's quantity gives the shares held before that day; when no ratio fits (the shares bought since leave none), the gap is a trade (MISSED_BUY or MISSED_SELL) |
@@ -46,7 +46,13 @@ credits after it (the seed shows the old count, the window never reaches the ex-
 replaces the inferred one), and a go-live-day action the store learns only after a later first sync (when the go-live day's
 holdings fetch failed). Both end with Angel One's quantity; only the lot's cost and date split differ. When the store's own split or bonus arrives for a ticker with an inferred split
 dated on or after the store's ex-date, the sync reverses the inferred one (a `Reverse` event, ADR 0007) and books the store's,
-so the lots end as if the store had known in time.
+so the lots end as if the store had known in time. The same is done when shares were sold on or after the ex-date and Angel One
+credited the new ones before the store knew: the value no longer matched, so they were booked as a missed buy. If some of those have
+been sold since, the missed buy stays, and the count is settled by an estimated sale.
+
+After a sale since the inferred split (1 Jan 2027: the sync failed every day, as the sale was left without shares): a bonus is booked
+before the inferred split is reversed, so the sale has its shares and the bonus lot its zero cost; the store's split is not booked at
+all, as the inferred one already gives the same shares and cost.
 
 A split, bonus or dividend applies only to the lots bought before its ex-date: shares bought on or after the ex-date already
 trade at the new price.

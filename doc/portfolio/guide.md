@@ -226,7 +226,7 @@ start.
 | `SEED_DATE` | First sync: a seed row's `entry_date` had no trading session; booked as written | Nothing if the shares were allotted or came off the market; otherwise the tax term is off by those days |
 | `SEED_UNKNOWN` | First sync: an own seed row's ticker is no NSE share the store knows | Nothing for a share only BSE lists; otherwise the real holding came in as `UNSEEDED` beside it |
 | `UNSEEDED` | First sync: a holding the seed file did not name, booked in your own part | Move it with `moves.csv` if it is the strategy's |
-| `STORE_ACTION` | The store's split or bonus replaced a split the record had inferred from Angel One (INFERRED_SPLIT) | Nothing |
+| `STORE_ACTION` | The store's split or bonus replaced what the record had guessed from Angel One's quantity (an INFERRED_SPLIT, or a missed buy of exactly the new shares) | Nothing |
 | `AWAITING_CREDIT` | The record has a split or bonus Angel One has not credited yet (the depository takes a few days); nothing booked | Nothing; it settles when Angel One credits the shares |
 | `CREDIT_OVERDUE` | The same, still not credited after `actionGraceDays`; the ticker is held back and the sync is partial | Ask Angel One about the missing shares |
 | `AWAITING_STORE` | Angel One shows a new quantity at the same value (a split or bonus) and the store has no action for it yet; nothing booked | Nothing; the store usually catches up within days |

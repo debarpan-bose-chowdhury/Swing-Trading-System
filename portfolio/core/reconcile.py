@@ -15,7 +15,9 @@ Quantities decide, over both parts together. A gap is one of:
 - A split or bonus the broker and the store meet at different times (ADR 0009). The depository credits the new shares a day or
   more after the ex-date, and the store can learn of an action a day or more late, so the two can disagree for a while:
   - AWAITING_CREDIT: the record has applied a split or bonus of the last `grace_days` (its ex-date) that explains the gap and
-    Angel One has not credited it yet. Nothing is booked: the record is right and the broker is late.
+    Angel One has not credited it yet. Nothing is booked: the record is right and the broker is late. The gap is the new shares
+    alone (`owed`), so a sale or a buy since the ex-date does not hide it. New shares the broker credited before the store
+    knew of the action can have been booked as a missed buy (`credited_as_buy`): the sync reverses that one when the action arrives.
   - CREDIT_OVERDUE: the same gap, older than `grace_days`. Still nothing booked (the shares are owed, not sold); the ticker is
     held back and the sync is partial, for Deba to ask Angel One. Only while the credit was never seen: the last sync waited
     for it, or no sync has run since the ex-date. After a sync that found the shares credited, the gap is a trade.
@@ -64,6 +66,26 @@ def explained(book_qty: int, broker_qty: int, ratio: float | None) -> bool:
     return math.floor(broker_qty * ratio + 1e-9) == book_qty or math.floor(book_qty * ratio + 1e-9) == broker_qty
 
 
+def owed(book: Book, ticker: str, ratio: float | None, ex_date: str | None) -> int:
+    """The new shares (negative: the fewer shares of a consolidation) a split or bonus of ratio made of what each part held the evening
+    before ex_date: the gap to the broker until it credits them, whatever was bought or sold since."""
+    if not ratio or ratio <= 0 or ex_date is None:
+        return 0
+    held = [book.earning(ticker, part, ex_date) for part in book.parts]
+    return sum(math.floor(n * ratio + 1e-9) - n for n in held)
+
+
+def credited_as_buy(book: Book, ticker: str, ratio: float | None, ex_date: str | None) -> list[str]:
+    """The keys of the missed buys of one day that are really the new shares of a split or bonus: Angel One credited them before the
+    store knew of it, after a sale had changed the holding's value. They count whether still held or sold since."""
+    found: dict[str, dict[str, int]] = {}
+    rows = [(lot.lot_id, lot.acquired, lot.qty) for part in book.parts if (p := book.position(ticker, part)) for lot in p.lots]
+    for key, day, qty in rows + [(pc.lot_id, pc.buy_day, pc.qty) for pc in book.pieces if pc.ticker == ticker]:
+        if ex_date is not None and day >= ex_date and key.startswith(f"ADJ-{day}-{ticker}-BROKER_AVG-"):
+            found.setdefault(day, {})[key] = found.get(day, {}).get(key, 0) + qty
+    return next((list(keys) for keys in found.values() if sum(keys.values()) == owed(book, ticker, ratio, ex_date)), [])
+
+
 def _value_kept(bq: int, ba: float, oq: int, oa: float, tol: float) -> bool:
     return bq > 0 and oq > 0 and abs(oq * oa - bq * ba) <= tol * bq * ba
 
@@ -106,7 +128,8 @@ def reconcile(book: Book, observed: Mapping[str, tuple[int, float]], day: str, r
             continue
         ratio, ex = actions.get(t, (None, None))
         recent = ex is not None and _days(ex, day) <= grace_days
-        if explained(bq, oq, ratio) and (recent or t in since_of or (synced is not None and synced < ex)):
+        uncredited = explained(bq, oq, ratio) or (bq - oq == owed(book, t, ratio, ex) and not credited_as_buy(book, t, ratio, ex))
+        if uncredited and (recent or t in since_of or (synced is not None and synced < ex)):
             waiting[t] = ex
             if recent:
                 lines.append(f"AWAITING_CREDIT {t}: book {bq}, broker {oq}: the split or bonus of {ex} is in the record and Angel One "

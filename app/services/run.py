@@ -636,8 +636,6 @@ def _run_with(cfg: dict, md: MarketData, cal: Calendar, asof_d: date, now: datet
     lines = []
     if surv["status"] != "ok" and surv["gaps"]:
         lines.append(f"Surveillance gaps: NSE no longer serves the lists of {', '.join(surv['gaps'])}; the last known lists stay in use")
-    if env.market.carried:
-        lines.append(f"Index gaps: {INDEX_NAME} had no close on {', '.join(env.market.carried)}; the previous close was used, as a backtest does")
     if done is None:
         day = run_day(env, lead, live_book, warnings)
         lines += go_live(lead, asof, rec_id, now, log)
@@ -681,6 +679,8 @@ def _run_with(cfg: dict, md: MarketData, cal: Calendar, asof_d: date, now: datet
     except OSError as e:
         log.warning("housekeeping failed: %r", e)
         lines.append("Backup/purge failed; see the log")
+    if env.market.carried:  # filled when the strategies' runs read the index, so not before them
+        lines.append(f"Index gaps: {INDEX_NAME} had no close on {', '.join(env.market.carried)}; the previous close was used, as a backtest does")
     report.lines += digest(lead, sig, lines)
 
 

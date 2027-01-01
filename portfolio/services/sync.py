@@ -52,7 +52,7 @@ from portfolio.adapters.angelone import (
 from portfolio.core import instruments
 from portfolio.core.events import Event
 from portfolio.core.ports import EventStore, RunRecord
-from portfolio.core.reconcile import close_expired, reconcile, reconcile_contracts
+from portfolio.core.reconcile import close_expired, credited_as_buy, reconcile, reconcile_contracts
 from portfolio.core.routing import split_buy, split_sell
 from portfolio.files import write_text_atomic
 from portfolio.services import exports, inputs
@@ -151,7 +151,9 @@ def awaiting_since(store: EventStore, before: str) -> dict[str, str]:
 def _store_actions(market, book, stored: Mapping[str, Event], held: set[str], since: str, today: str) -> list[Event]:
     """The store's splits, bonus issues, demergers and dividends of the tickers held, or sold since, with ex-dates in (since, today], a key once (an
     action the store learned late arrives on a later sync). A new split or bonus of a ticker whose split the record inferred
-    from the broker (reconcile's INFERRED_SPLIT) on or after its ex-date comes with a Reverse of that inferred one first."""
+    from the broker (reconcile's INFERRED_SPLIT) on or after its ex-date comes with a Reverse of that inferred one; so does one whose
+    new shares the record took for a missed buy, while those shares are all still held. The Reverse comes after a bonus, which gives a sale
+    made since its shares. A split cannot (ADR 0009), so after a sale the inferred one stays in place of the store's: the same shares and cost."""
     out = []
     sold = {pc.ticker for pc in book.pieces if pc.sell_day > since and instruments.is_delivery(pc.ticker)}  # a dividend is theirs too
     for e in market.actions(held | sold, since, today):
@@ -162,9 +164,16 @@ def _store_actions(market, book, stored: Mapping[str, Event], held: set[str], si
         if e.kind in ("Split", "Bonus"):
             guessed = [k for k, x in stored.items() if x.kind == "Split" and x.source == "BROKER_AVG" and x.get("ticker") == e.get("ticker")
                        and x.day >= e.day and k not in book.voided]
+            if not guessed:
+                lots = {lot.lot_id: lot.qty for part in book.parts if (p := book.position(e.get("ticker"), part)) for lot in p.lots}
+                bought = credited_as_buy(book, e.get("ticker"), float(e.get("ratio")), e.day)
+                guessed = bought if all(lots.get(k) == int(stored[k].get("qty")) for k in bought) else []
+            elif e.kind == "Split" and any(pc.ticker == e.get("ticker") and pc.sell_day >= min(stored[k].day for k in guessed) for pc in book.pieces):
+                continue
             if guessed:
-                out.append(Event(PORTFOLIO, "strategy", today, "Reverse", f"REV-{e.key}", {"keys": guessed, "reason": "the store's action"},
-                                 "STORE_ACTION"))
+                back = Event(PORTFOLIO, "strategy", today, "Reverse", f"REV-{e.key}", {"keys": guessed, "reason": "the store's action"}, "STORE_ACTION")
+                out += [e, back] if e.kind == "Bonus" else [back, e]
+                continue
         out.append(e)
     return out
 
@@ -454,7 +463,7 @@ def _record(cfg, today, now_hhmm, kind, home, log, report, market, store, charge
     if any(e.kind == "Reverse" for e in actions):
         lines.append("STORE_ACTION " + ", ".join(e.get("ticker") for e in actions if e.kind in ("Split", "Bonus") and
                                                   any(r.key == f"REV-{e.key}" for r in actions))
-                     + ": the store's split or bonus replaced the split inferred from Angel One")
+                     + ": the store's split or bonus replaced the one guessed from Angel One's quantity")
     ratios = {e.get("ticker"): (float(e.get("ratio")), e.day) for e in sorted([*stored.values(), *actions], key=lambda x: x.day)
               if e.kind in ("Split", "Bonus") and e.source == "STORE_ACTION" and e.day <= today and e.key not in run.book.voided}  # newest per ticker
 

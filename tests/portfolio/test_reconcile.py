@@ -104,6 +104,17 @@ def test_a_bonus_the_store_applied_but_the_broker_not_yet():
     assert (events, lines[0].split()[0]) == ([], "AWAITING_CREDIT")
 
 
+@pytest.mark.parametrize(("sold", "broker"), [(4, 6), (10, 0)])
+def test_shares_sold_before_a_bonus_is_credited_leave_only_the_new_ones_owed(sold, broker):
+    b = book(buy("A", 10))  # bought on D1
+    fold(b, [Event("live", "strategy", D2, "Bonus", "bonus", {"ticker": "A", "ratio": 2.0}, "STORE_ACTION"),
+             Event("live", "strategy", D2, "Sell", "s", {"ticker": "A", "qty": sold, "price": 50.0, "charges": 0.0, "cashDelta": sold * 50.0}, "FILL")])
+    events, lines = run(b, {"A": (broker, 100.0)}, actions={"A": 2.0})
+    assert (events, lines[0].split()[0]) == ([], "AWAITING_CREDIT")
+    events, _ = run(b, {"A": (broker + 1, 100.0)}, actions={"A": 2.0})  # one share off: a trade
+    assert len(events) == 1
+
+
 def test_split_within_cost_tolerance_is_an_action_gap_without_a_trade():
     """The old ledger's CORP_ACTION case: the broker split 10 @ 100 into 20 @ 50 and the store has no action for it."""
     events, lines = run(book(buy("A", 10)), {"A": (20, 50.0)})

@@ -228,6 +228,15 @@ Angle: a fact that reaches the record late must leave the book that was told in 
 
 Left as it is (ADR 0009): a split learned late leaves a sale made since its ex-date in the old shares' units.
 
+## Suite 9 (run on Beast 2027-01-01: 500 cases, 496 passed, 4 defects)
+
+Angle: lives over many days; weeks and months of the sync, the store, the limits, a strategy's memory, backtests and studies.
+
+| Case | What was wrong |
+|---|---|
+| S9-DAY-065, 066 | Shares sold while the bonus shares were on their way: the sync took the missing ones for a sale it had not seen, and booked it at a guessed price. |
+| S9-LIF-078, 079 | One old sale of more than was held stopped every later entry from being taken back. |
+
 ## Checks with no finding
 
 - All 11 locks: every package comes from PyPI, every file has a hash, and `uv lock --check` passes for each.

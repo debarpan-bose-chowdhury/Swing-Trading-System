@@ -27,7 +27,7 @@ Book-keeping rules (the old backtest ledger's, kept bit for bit; tests/backtest/
   still holds open.
 Reverse voids earlier events. An intent or a valuation is simply dropped; any other kind rebuilds the book from its base
 (the start, or the snapshot it was restored from) and its log, kept only when keep_log is set (live and shadow). A reversal that
-leaves a later sale without shares is refused, and the book is left as it was.
+leaves a later sale without shares (or shorter of them than it was) is refused, and the book is left as it was.
 """
 
 from collections import deque
@@ -572,7 +572,7 @@ class Book:
 
     def _rebuilt(self, voided: set[str], reverse: Event) -> "Book":
         """A new book folded from this one's base and log without the voided events; ValueError (naming the reversal and the sale)
-        when that leaves a later sale without shares. This book is not changed."""
+        when that leaves a later sale without shares, or with fewer than it has now. This book is not changed."""
         base = Book.restore(self._base, keep_log=True) if self._base else Book(self.portfolio, self._start_cash, self.rounding, True,
                                                                                     self.refuse_oversell)
         base.refuse_oversell = self.refuse_oversell
@@ -582,19 +582,19 @@ class Book:
                 continue
             if day is not None and x.day != day and base.pending:
                 base.close_session()
-                self._dependent(base, reverse)
             day = x.day
             if x.kind != "Reverse":
                 base.apply(x)
         if base.pending:
             base.close_session()
-            self._dependent(base, reverse)
+        self._dependent(base, reverse)
         base.voided, base._base, base.log = voided, self._base, list(self.log)  # the log keeps every event, voided ones too
         return base
 
-    @staticmethod
-    def _dependent(book: "Book", reverse: Event) -> None:
-        over = [f for f in book.flags if f.startswith("OVERSELL:")]
+    def _dependent(self, rebuilt: "Book", reverse: Event) -> None:
+        """Looked at once the whole log is told: a bonus that reached the record late can still explain a sale before it."""
+        before = {o[3]: o[4] for o in self.oversold}
+        over = sorted({f"OVERSELL:{o[0]}" for o in rebuilt.oversold if o[4] > before.get(o[3], 0)})
         if over:
             raise ValueError(f"event {reverse.key!r}: reversing {list(reverse.get('keys'))} leaves a later sale without shares ({', '.join(over)})")
 
