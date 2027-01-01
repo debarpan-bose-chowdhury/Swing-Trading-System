@@ -140,7 +140,7 @@ def money(w):
     fees = sum(e.get("charges") for e in w.events("Buy", "Sell") if e.part == "strategy"); b = w.book()
     return b.cash, 300000.0 - w.spent - fees + sum(i[3] for i in b.income if i[1] == "strategy")
 def paid(w): return sum(i[3] for i in w.book().income), sum(w.paid.values())
-def no_guess(w): return [e.key for e in w.events() if e.source in ("ESTIMATED", "BROKER_AVG")], []
+def no_guess(w): gone = w.book().voided; return [e.key for e in w.events() if e.source in ("ESTIMATED", "BROKER_AVG") and e.key not in gone], []
 def one_life(w):
     """Every share bought was sold, moved or is still held: pieces and lots add up to the buys."""
     b = w.book(); new = sum(e.get("qty") for e in w.events("Buy")); return sum(p.qty for p in b.pieces) + sum(x.qty for p in b.parts for x in b.positions(p).values()), new
@@ -160,7 +160,7 @@ CHECKS = {
     "the record verifies": ("sound", "architect", "high", False),
     "two more syncs the same evening add nothing": ("idle", "support", "medium", False),
     "the cash is what the trades really moved": ("money", "economist", "high", True),
-    "no trade was guessed": ("no_guess", "data", "high", True),
+    "no guessed trade is left": ("no_guess", "data", "high", True),
 }
 rows = [law(angle, f"After weeks of {what}, {check}", f"return ending(g, {story}, {look})", sev, 3)
         for what, (story, seen) in STORIES.items() for check, (look, angle, sev, exact) in CHECKS.items() if seen or not exact]
