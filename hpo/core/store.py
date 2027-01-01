@@ -34,6 +34,7 @@ _FINISH_KEYS = ("status", "value", "metrics", "trades", "tryKey", "lookbackSessi
 _WINDOWS_ACCESS_DENIED = 5
 _WINDOWS_STILL_ACTIVE = 259
 _WINDOWS_QUERY_LIMITED_INFORMATION = 0x1000
+_BOOT_SLACK_SECONDS = 60  # a lock this close to the start time is not called older than it (clock jitter)
 _REUSE_SLACK_SECONDS = 2  # file and process times differ in resolution: a lock written this close to its holder's start is its own
 _FILETIME_AT_EPOCH = 116444736000000000  # 1970-01-01 in 100 ns steps since 1601-01-01
 _DIGITS = re.compile("[0-9]{1,10}")
@@ -72,8 +73,8 @@ def exclusive_lock(path: Path, wait: float = 0.0) -> Iterator[None]:
         with _GUARD:
             _HELD.discard(key)
             if _holder(path) == os.getpid():
-                with suppress(FileNotFoundError, PermissionError):
-                    path.unlink()
+                with suppress(PermissionError):
+                    _remove(path)
 
 
 def _acquire(path: Path, key: Path) -> None:
@@ -87,15 +88,16 @@ def _acquire(path: Path, key: Path) -> None:
             _remove_dead_temps(path)
             return
         try:
-            text = path.read_text(encoding="utf-8")
+            text = _read_text(path)
         except FileNotFoundError:
             continue
         except PermissionError as error:
             raise Busy(f"busy: {path} can't be read ({error}); another run may be holding it") from None
         holder = _pid(text)
         if holder is None:
-            raise Busy(f"busy: {path} holds no process id; remove it if no run is going")
-        if (key in _HELD) if holder == os.getpid() else (_running(holder) and not _reused(holder, path)):
+            if not _before_boot(path):
+                raise Busy(f"busy: {path} holds no process id; remove it if no run is going")
+        elif (key in _HELD) if holder == os.getpid() else (_running(holder) and not _reused(holder, path)):
             raise Busy(f"busy: {path} is held by process {holder}")
         _take_over(path, text)
     raise Busy(f"busy: {path} was taken by another run")
@@ -114,7 +116,7 @@ def _take_over(path: Path, text: str) -> None:
         _clear_guard(path, guard)
         return
     try:
-        if path.read_text(encoding="utf-8") != text:
+        if _read_text(path) != text:
             return  # a newer run took the lock since it was judged stale: it keeps it
         path.unlink()
     except FileNotFoundError:
@@ -122,31 +124,56 @@ def _take_over(path: Path, text: str) -> None:
     except PermissionError as error:
         raise Busy(f"busy: {path} can't be removed ({error}); another run may be holding it") from None
     finally:
-        guard.unlink(missing_ok=True)
+        with suppress(PermissionError):
+            _remove(guard)
     _log.warning("took over stale lock %s of process %s", path, _pid(text))
+
+
+def _remove(path: Path) -> None:
+    """Remove path, if it is there. Windows refuses while another run reads it, so it is tried for a second (PermissionError then)."""
+    for left in range(50, -1, -1):
+        try:
+            path.unlink(missing_ok=True)
+            return
+        except PermissionError:
+            if not left:
+                raise
+            time.sleep(0.02)
 
 
 def _clear_guard(path: Path, guard: Path) -> None:
     """Remove a take-over guard that a crash or a killed run left: one whose process has ended or started after the guard was
-    written (a reused id). A live one is another run's take-over, and one holding no process id was left by an older version or
-    by hand, so both are busy."""
+    written (a reused id), or holding no process id and written before the last boot. A live one is another run's take-over, and
+    one holding no process id written since the boot was left by an older version or by hand, so both are busy."""
     # shortcut: read, then delete. Two runs that find the same dead guard at the same moment can both clear it and both
     # take the lock over; it needs a crash inside a take-over and then two runs starting together. Recorded in
     # doc/hpo/architecture.md section 11.
     try:
-        text = guard.read_text(encoding="utf-8")
+        text = _read_text(guard)
     except FileNotFoundError:
         return  # the other run's take-over has ended: try again
     except PermissionError as error:
         raise Busy(f"busy: {guard} can't be read ({error}); another run may be taking {path} over") from None
     holder = _pid(text)
     if holder is None:
-        raise Busy(f"busy: {path} is being taken over by another run; remove {guard} if no run is going")
+        if not _before_boot(guard):
+            raise Busy(f"busy: {path} is being taken over by another run; remove {guard} if no run is going")
     # this process takes over only under _GUARD: a guard with its id is not its own
-    if holder != os.getpid() and _running(holder) and not _reused(holder, guard):
+    elif holder != os.getpid() and _running(holder) and not _reused(holder, guard):
         raise Busy(f"busy: {path} is being taken over by process {holder}")
-    guard.unlink(missing_ok=True)
+    try:
+        _remove(guard)
+    except PermissionError as error:
+        raise Busy(f"busy: {guard} can't be removed ({error}); another run may be taking {path} over") from None
     _log.warning("removed take-over guard %s of process %s", guard, holder)
+
+
+def _read_text(path: Path) -> str:
+    """The file's text; a file that isn't UTF-8 reads as holding no process id."""
+    try:
+        return path.read_text(encoding="utf-8")
+    except UnicodeDecodeError:
+        return ""
 
 
 def _write_own_pid(fd: int) -> None:
@@ -190,7 +217,7 @@ def _remove_dead_temps(path: Path) -> None:
 
 def _holder(path: Path) -> int | None:
     try:
-        return _pid(path.read_text(encoding="utf-8"))
+        return _pid(_read_text(path))
     except (FileNotFoundError, PermissionError):
         return None
 
@@ -201,6 +228,29 @@ def _pid(text: str) -> int | None:
         return None
     pid = int(text)
     return pid if pid <= _MAX_PID else None
+
+
+def _before_boot(path: Path) -> bool:
+    boot = _boot_time()
+    if boot is None:
+        return False
+    try:
+        return path.stat().st_mtime < boot - _BOOT_SLACK_SECONDS
+    except OSError:
+        return False
+
+
+def _boot_time() -> float | None:
+    """When the machine last started, as a time.time() value; None where the standard library can't tell."""
+    if hasattr(time, "CLOCK_BOOTTIME"):
+        return time.time() - time.clock_gettime(time.CLOCK_BOOTTIME)
+    if os.name == "nt":
+        import ctypes
+
+        kernel32 = ctypes.WinDLL("kernel32")
+        kernel32.GetTickCount64.restype = ctypes.c_ulonglong
+        return time.time() - kernel32.GetTickCount64() / 1000
+    return None
 
 
 def _reused(pid: int, path: Path) -> bool:

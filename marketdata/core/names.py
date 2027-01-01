@@ -8,7 +8,7 @@ consecutive sessions, inferred False) gives before an inferred one, then the lat
 
 import pandas as pd
 
-from marketdata.core.links import combine, resolve
+from marketdata.core.links import combine, resolve, taken_back
 
 
 def kept_links(links: pd.DataFrame) -> pd.DataFrame:
@@ -43,4 +43,4 @@ def names_at(instruments: pd.DataFrame, links: pd.DataFrame, cut: str | None) ->
 def older_names(links: pd.DataFrame, cut: str | None) -> dict[str, str]:
     """old symbol -> the newest symbol its chain reaches through the links (kept_links) dated on or before cut (None: all)."""
     t = links if cut is None else links[links.date <= cut]
-    return resolve(combine(t[["old", "new"]]))
+    return resolve(combine(taken_back(t)[["old", "new"]]))

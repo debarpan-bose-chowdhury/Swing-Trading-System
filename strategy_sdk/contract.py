@@ -47,6 +47,8 @@ def _refuses(read, what: str) -> None:  # noqa: ANN001 - a callable
         read()
     except LookaheadRefused:
         return
+    except Exception as error:
+        raise ContractBroken(f"{what}: a read past the day is refused with {type(error).__name__}, not LookaheadRefused") from error
     raise ContractBroken(f"{what}: a read past the day is not refused with LookaheadRefused")
 
 

@@ -177,6 +177,31 @@ Found beside the cases, while the stored dividends were checked: NSE gives each 
 told in percent (most of 2007 to 2009) of a share split since was stored 2, 5 or 10 times too low. The reader now takes the face value
 of the day, from the first split after it. Two of the new wordings' patterns went slow on a very long line; they no longer do.
 
+## Suite 6 (run on Beast 2027-01-01: 500 cases, 469 passed, 31 defects)
+
+Angle: what no case had asked by name. Reversals and rarer moves of the book, a strategy's day, the store's joins, the locks, the
+evaluator's figures, the press, very long lines, refills, memberships and forced sells.
+
+| Cases | What was wrong |
+|---|---|
+| S6-BOK-043, 044 | Shares sold on the ex-date, or before the dividend was known, earned none in the record. |
+| S6-LPF, LHP, LAP-001 to 003 | A lock or take-over file holding bytes that are no text crashed the portfolio, the tuning and the Engine. |
+| S6-FIG-032 | `signalFollowedRate` was always 0 for a weekly strategy: last Friday's signal was left out, and today's has no fills yet. |
+| S6-FIG-022 to 024 | `expectancyInr` counted break-even trades as losses and was empty with winners only. It is the mean now, as in the backtest. |
+| S6-FIG-006 | The same return every day gave a gigantic Sharpe ratio out of rounding. |
+| S6-JOI-010 | A company renamed from A to B and back to A became two. No company in the real store did this. |
+| S6-NWS-001, 002, 005 to 007 | "Mahindra & Mahindra" was never found, any "Dr." was Dr. Reddy's, a time of day was a ratio, and a bonus with a split on one day was never confirmed. |
+| S6-TUN-016 | A very long error text held the tuning's page up for minutes. |
+| S6-UNI-015, S6-MAP-003, 009 | A list that is not UTF-8 was refused without its name; an error after an empty line named the wrong one. |
+| S6-FIL-002 | A store filled backwards dated a rename some days early. |
+| S6-CON-011 | A market port refusing a late read with the wrong error ended the check in that error. |
+
+Left as it is, Deba's choice of 1 January 2027: a futures contract can enter the strategy's part (S6-BOK-025, 026), and news of one
+"Bank of ..." counts for another (S6-NWS-009). The cases now state that behaviour.
+
+Found beside the cases: several tuning runs at once could end in "used by another process", as the take-over file's removal was tried
+only once. All four copies of the lock now try for a second.
+
 ## Checks with no finding
 
 - All 11 locks: every package comes from PyPI, every file has a hash, and `uv lock --check` passes for each.

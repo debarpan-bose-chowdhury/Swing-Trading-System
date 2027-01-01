@@ -13,7 +13,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from marketdata.core.links import LINK_COLS, combine, resolve
+from marketdata.core.links import LINK_COLS, combine, resolve, taken_back
 
 FROZEN = Path(__file__).parent / "fixtures" / "frozen"
 OLD_COLS = {"old": "Old", "new": "New", "date": "Date", "source": "Source"}
@@ -70,6 +70,19 @@ class CombineTests(unittest.TestCase):
             combine(pd.DataFrame({"old": ["A"]}))
         with self.assertRaisesRegex(ValueError, "new"):
             resolve(pd.DataFrame({"old": ["A"]}))
+
+
+class TakenBackTests(unittest.TestCase):
+    def newest(self, *rows):
+        return resolve(combine(taken_back(pd.DataFrame(rows, columns=["old", "new", "date"]))))
+
+    def test_a_company_that_takes_its_old_name_back_ends_at_it(self):
+        self.assertEqual(self.newest(("A", "B", "2026-06-01"), ("B", "A", "2026-12-30")), {"B": "A"})
+        three = (("A", "B", "2026-01-05"), ("B", "C", "2026-02-02"), ("C", "A", "2026-03-02"), ("Z", "B", "2025-01-01"))
+        self.assertEqual(self.newest(*three), {"B": "A", "C": "A", "Z": "A"})
+
+    def test_a_loop_of_one_day_is_still_dropped(self):
+        self.assertEqual(self.newest(("X", "Y", "2026-01-05"), ("Y", "X", "2026-01-05"), ("P", "Q", "2026-01-05")), {"P": "Q"})
 
 
 class ParityTests(unittest.TestCase):

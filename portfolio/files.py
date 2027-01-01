@@ -177,8 +177,8 @@ def exclusive_lock(path: Path, wait: float = 0.0, stale_after_hours: float | Non
         with _GUARD:
             _HELD.discard(key)
             if _holder(path) == os.getpid():
-                with suppress(FileNotFoundError, PermissionError):
-                    path.unlink()
+                with suppress(PermissionError):
+                    _remove(path)
 
 
 def _acquire(path: Path, key: Path, stale_after_hours: float | None) -> None:
@@ -192,7 +192,7 @@ def _acquire(path: Path, key: Path, stale_after_hours: float | None) -> None:
             _remove_dead_temps(path)
             return
         try:
-            text = path.read_text(encoding="utf-8")
+            text = _read_text(path)
         except FileNotFoundError:
             continue
         except PermissionError as error:
@@ -220,7 +220,7 @@ def _take_over(path: Path, text: str) -> None:
         _clear_guard(path, guard)
         return
     try:
-        if path.read_text(encoding="utf-8") != text:
+        if _read_text(path) != text:
             return  # a newer run took the lock since it was judged stale: it keeps it
         path.unlink()
     except FileNotFoundError:
@@ -228,8 +228,21 @@ def _take_over(path: Path, text: str) -> None:
     except PermissionError as error:
         raise Busy(f"busy: {path} can't be removed ({error}); another run may be holding it") from None
     finally:
-        guard.unlink(missing_ok=True)
+        with suppress(PermissionError):
+            _remove(guard)
     _log.warning("took over stale lock %s of process %s", path, _holder_named(text))
+
+
+def _remove(path: Path) -> None:
+    """Remove path, if it is there. Windows refuses while another run reads it, so it is tried for a second (PermissionError then)."""
+    for left in range(50, -1, -1):
+        try:
+            path.unlink(missing_ok=True)
+            return
+        except PermissionError:
+            if not left:
+                raise
+            time.sleep(0.02)
 
 
 def _clear_guard(path: Path, guard: Path) -> None:
@@ -240,7 +253,7 @@ def _clear_guard(path: Path, guard: Path) -> None:
     # take the lock over; it needs a crash inside a take-over and then two runs starting together. Recorded in
     # doc/hpo/architecture.md section 11.
     try:
-        text = guard.read_text(encoding="utf-8")
+        text = _read_text(guard)
     except FileNotFoundError:
         return  # the other run's take-over has ended: try again
     except PermissionError as error:
@@ -252,8 +265,19 @@ def _clear_guard(path: Path, guard: Path) -> None:
     # this process takes over only under _GUARD: a guard with its id is not its own
     elif holder != os.getpid() and _running(holder) and not _reused(holder, guard):
         raise Busy(f"busy: {path} is being taken over by process {holder}")
-    guard.unlink(missing_ok=True)
+    try:
+        _remove(guard)
+    except PermissionError as error:
+        raise Busy(f"busy: {guard} can't be removed ({error}); another run may be taking {path} over") from None
     _log.warning("removed take-over guard %s of process %s", guard, _holder_named(text))
+
+
+def _read_text(path: Path) -> str:
+    """The file's text; a file that isn't UTF-8 reads as holding no process id."""
+    try:
+        return path.read_text(encoding="utf-8")
+    except UnicodeDecodeError:
+        return ""
 
 
 def _write_own_pid(fd: int) -> None:
@@ -313,7 +337,7 @@ def _age_note(path: Path, stale_after_hours: float | None) -> str:
 
 def _holder(path: Path) -> int | None:
     try:
-        return _pid(path.read_text(encoding="utf-8"))
+        return _pid(_read_text(path))
     except (FileNotFoundError, PermissionError):
         return None
 

@@ -261,6 +261,25 @@ class TradeStatsTests(JournalEnv):
                                "fill_time": "", "order_id": "", "run_id": "", "kind": "FILL"}], columns=FILL_COLS)
         self.assertEqual(self.build([], fills)["rules"]["signalFollowedRate"], 0.5)  # A followed within 3 trading days, B not, OLD out of the week
 
+    def test_last_friday_s_signal_is_judged_by_this_week_s_fills(self):
+        """A weekly strategy's rate was always 0: its signal of a week ago was left out, today's can't have fills yet."""
+        asof = date.fromisoformat(FRIDAY)
+        before, monday = (asof - timedelta(days=7)).isoformat(), (asof - timedelta(days=4)).isoformat()
+        self.shadow += [{"asOf": before, "executionDate": monday, "actions": [{"ticker": "A", "side": "BUY"}]},
+                        {"asOf": FRIDAY, "executionDate": (asof + timedelta(days=3)).isoformat(), "actions": [{"ticker": "B", "side": "BUY"}]}]
+        fills = pd.DataFrame([{"fill_key": "a", "trade_date": monday, "ticker": "A", "broker_symbol": "A", "side": "BUY", "qty": 1, "price": 1.0,
+                               "fill_time": "", "order_id": "", "run_id": "", "kind": "FILL"}], columns=FILL_COLS)
+        self.assertEqual(self.build([], fills)["rules"]["signalFollowedRate"], 1.0)
+
+    def test_expectancy_is_the_mean_with_break_even_trades_and_with_winners_only(self):
+        won, even = ("A", "2026-01-01", "2026-02-01", 100.0, 120.0, 100, "FILLS"), ("B", "2026-01-01", "2026-02-01", 100.0, 100.1, 100, "FILLS")
+        self.assertAlmostEqual(self.build([won])["trades"]["expectancyInr"], 1990.0, places=2)
+        self.assertAlmostEqual(self.build([won, even])["trades"]["expectancyInr"], 995.0, places=2)  # +1,990 and 0
+
+    def test_a_steady_rate_has_no_sharpe_ratio(self):
+        r = pd.Series([0.001] * 60, index=[(date(2026, 1, 1) + timedelta(days=i)).isoformat() for i in range(60)])
+        self.assertIsNone(evaluator.perf(r, 0.0)["sharpe"])
+
 
 class PerSymbolTests(unittest.TestCase):
     def test_per_symbol_ranks_by_contribution(self):

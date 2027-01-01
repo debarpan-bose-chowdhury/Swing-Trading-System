@@ -40,6 +40,27 @@ def combine(*tables: pd.DataFrame) -> pd.DataFrame:
     return t.loc[keep].reset_index(drop=True)  # .loc: an empty list keeps the columns (backtest.links returned none)
 
 
+def taken_back(links: pd.DataFrame) -> pd.DataFrame:
+    """links (old, new, date; one row per old symbol) without the first step of each loop: a company that went from A to B and back
+    to A is A again, so the name its newest rename gave leads nowhere further. A loop with two renames on its newest day stays,
+    and combine drops it."""
+    nxt, day = dict(zip(links.old, links.new, strict=True)), dict(zip(links.old, links.date, strict=True))
+    drop, done = set(), set()
+    for old in nxt:
+        path, cur = [], old
+        while cur in nxt and cur not in done:
+            done.add(cur)
+            path.append(cur)
+            cur = nxt[cur]
+        if cur in path:  # a loop, from cur on
+            loop = path[path.index(cur):]
+            newest = max(day[o] for o in loop)
+            last = [o for o in loop if day[o] == newest]
+            if len(last) == 1:
+                drop.add(nxt[last[0]])
+    return links[~links.old.isin(drop)].reset_index(drop=True) if drop else links
+
+
 def resolve(links: pd.DataFrame) -> dict[str, str]:
     """old symbol -> the newest symbol of its chain (links: old, new; one row per old symbol, as combine gives)."""
     need_columns(links, ("old", "new"), "links")

@@ -13,6 +13,7 @@ import pytest
 from marketdata.errors import Busy
 from marketdata.storage import lock as lock_mod
 from marketdata.storage.lock import LOCK_NAME, WriterLock, pid_alive
+from tests.awkward_locks import check_awkward_lock_files
 
 OLD_FORMAT = {"pid": 424242, "host": "BEAST", "started": "2026-12-14T20:30:00+05:30"}  # what versions before 20 Dec 2026 wrote
 
@@ -223,3 +224,7 @@ def test_pid_alive_never_calls_os_kill_on_windows(monkeypatch):
     monkeypatch.setattr(lock_mod, "_windows_alive", lambda pid: probed.append(pid) or True)
     assert pid_alive(79, platform="win32") is True  # the default probe on Windows is the OpenProcess one
     assert probed == [77, 78, 79]
+
+
+def test_lock_files_that_are_no_text_or_in_use_are_got_past(tmp_path, monkeypatch):
+    check_awkward_lock_files(lock_mod, Busy, tmp_path, monkeypatch)

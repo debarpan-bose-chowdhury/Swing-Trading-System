@@ -54,6 +54,12 @@ def drawdown_days(curve: pd.Series) -> int | None:
     return int(best)
 
 
+def spread(r: pd.Series) -> float:
+    """The standard deviation (ddof=1); 0.0 when it is only the rounding of equal values."""
+    sd = float(r.std(ddof=1))
+    return 0.0 if sd <= 1e-12 * max(1.0, float(r.abs().max())) else sd
+
+
 def perf(r: pd.Series, rf: float, flows: list | None = None, days: int = DAYS) -> dict:
     """Return, risk and risk-adjusted figures of a daily return series (index = ISO dates); days = trading days per year."""
     r = r.dropna()
@@ -68,7 +74,7 @@ def perf(r: pd.Series, rf: float, flows: list | None = None, days: int = DAYS) -
     if flows:
         cagr = xirr(flows) if xirr(flows) is not None else cagr
     ex = r - rf / days
-    sd, down = r.std(ddof=1), math.sqrt(float((np.minimum(ex, 0) ** 2).mean()))
+    sd, down = spread(r), math.sqrt(float((np.minimum(ex, 0) ** 2).mean()))
     tail = r[r <= r.quantile(0.05)]
     return {k: num(v) for k, v in {
         "totalReturn": total, "cagr": cagr, "volatility": sd * math.sqrt(days), "maxDrawdown": dd.min(), "drawdownDurationDays": drawdown_days(curve),
@@ -190,7 +196,7 @@ def trade_stats(asof: str, navs: pd.DataFrame, journal: pd.DataFrame, fills: pd.
         else 0.0
     )
     trades = {"count": len(pnl), "hitRate": num(p), "payoffRatio": num(wins.mean() / losses.mean()) if len(wins) and len(losses) else None,
-              "expectancyInr": num(p * wins.mean() - (1 - p) * losses.mean()) if p is not None and len(wins) and len(losses) else None,
+              "expectancyInr": num(pnl.mean()) if len(pnl) else None,
               "turnover": num(traded / 2 / avg_nav) if avg_nav else None,
               "costDrag": num(j.est_charges.astype(float).sum() / avg_nav) if avg_nav and len(j) else None}
     stops, slip = stop_signals(files), []
@@ -202,10 +208,10 @@ def trade_stats(asof: str, navs: pd.DataFrame, journal: pd.DataFrame, fills: pd.
     sl = pd.DataFrame(slip, columns=["bucket", "pct"])
     stat = lambda x: {"count": len(x), "mean": num(x.mean()), "p95": num(x.quantile(0.95)), "p99": num(x.quantile(0.99))} if len(x) else {"count": 0}
     reselected = sum(bought_again(files, t, date.fromisoformat(sigs[0]["asOf"])) for t, sigs in stops.items())
-    near = date.fromisoformat(asof) - timedelta(days=7)
+    week_ago = (date.fromisoformat(asof) - timedelta(days=7)).isoformat()
     sent = matched = 0
     for sig in shadow_files:
-        if date.fromisoformat(sig["asOf"]) <= near:
+        if not week_ago < sig["executionDate"] <= asof:  # by the day it is traded: a Friday's signal belongs to the week after it
             continue
         end = add_sessions(date.fromisoformat(sig["executionDate"]), 3).isoformat()
         for a in sig["actions"]:

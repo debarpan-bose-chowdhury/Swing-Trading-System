@@ -61,3 +61,13 @@ def test_a_port_that_keeps_every_rule_passes():
 def test_each_broken_rule_is_named(broken, rule):
     with pytest.raises(ContractBroken, match=rule):
         check(Port(**{broken: True}))
+
+
+def test_a_late_read_refused_with_another_error_is_a_broken_rule():
+    class Wrong(Port):
+        def _cut(self, end):
+            if end > DAYS[-1]:
+                raise KeyError(end)
+
+    with pytest.raises(ContractBroken, match="KeyError, not LookaheadRefused"):
+        check(Wrong())

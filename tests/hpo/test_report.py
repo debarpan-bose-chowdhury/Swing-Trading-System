@@ -382,3 +382,11 @@ def test_a_side_ledger_warns_and_shows_no_holdout_command(tmp_path):
     head = page.split("</h1>", 1)[1].split("<h2", 1)[0]
     assert "not the lifetime ledger" in head and "--open-holdout" not in page
     assert _build()["summary"]["ledgerWarning"] is None
+
+
+def test_a_very_long_error_is_cut_on_the_page_and_kept_in_the_json(tmp_path):
+    long = {**RECORDS[0], "status": "failed", "error": "a" * 200_000 + " see https://example.org/x"}
+    rep = report.build(SPEC, [*RECORDS[1:], long], _outcome(), DEFAULTS, 860, COMMAND)
+    page = report.write_html(rep, tmp_path / "r.html").read_text(encoding="utf-8")
+    assert "a" * 500 + " ..." in page and "a" * 501 not in page
+    assert long["error"] in report.write_json(rep, tmp_path / "r.json").read_text(encoding="utf-8")

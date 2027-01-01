@@ -67,3 +67,26 @@ def test_old_items_and_other_companies_are_not_read():
 def test_a_bad_claim_is_refused(bad):
     with pytest.raises(ValueError, match="a claim needs .*" + (bad[1] if bad[0] else "")):
         Claim(bad[0], None, *bad[1:])
+
+
+@pytest.mark.parametrize("name, symbol, text, kind", [
+    ("Mahindra & Mahindra Limited", "M&M", "Mahindra & Mahindra shares crash", "crash"),
+    ("Mahindra & Mahindra Limited", "M&M", "Mahindra and Mahindra shares crash", "crash"),
+    ("Mahindra & Mahindra Limited", "M&M", "Tech Mahindra shares crash", None),
+    ("Dr. Reddy's Laboratories Limited", "DRREDDY", "Dr Reddy\u2019s shares crash", "crash"),
+    ("Dr. Reddy's Laboratories Limited", "DRREDDY", "Shares crash as Dr. Rao resigns", None),
+])  # fmt: skip
+def test_a_company_is_found_as_papers_write_it(name, symbol, text, kind):
+    assert judge(Claim(symbol, name, DAY, 1.25), said(("Mint", text))).kind == kind
+
+
+def test_a_time_of_day_is_no_ratio():
+    assert ratio_in("stock split: trading starts at 10:30 am", "split") is None
+    assert ratio_in("9:15 am: ex-split 1:10 today", "split") == 10
+    assert ratio_in("bonus 1:10", "bonus") == 1.1
+
+
+def test_a_bonus_and_a_split_of_one_day_are_read_together():
+    text = "Vedanta turns ex-split 1:5 and ex-bonus 1:1"
+    assert judge(Claim("VEDL", "Vedanta Limited", DAY, 10.0), said(("Mint", text))).kind == "bonus"
+    assert judge(Claim("VEDL", "Vedanta Limited", DAY, 3.0), said(("Mint", text))).kind is None  # neither one nor both

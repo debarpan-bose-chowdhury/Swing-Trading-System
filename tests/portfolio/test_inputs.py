@@ -182,3 +182,9 @@ def test_a_correction_row_once_per_sale(tmp_path):
     imported = {earlier.key: earlier}
     with pytest.raises(ValueError, match="row 2: S-1 is already corrected"):
         inputs.read_corrections(p, Book("live"), imported)
+
+
+def test_a_row_after_an_empty_line_is_named_by_its_own_line(tmp_path):
+    f = tmp_path / "rows.csv"
+    f.write_text("a,b\n1,2\n\n3,4\n", encoding="utf-8")
+    assert [n for n, _ in inputs._rows(f, ("a", "b"))] == [2, 4]

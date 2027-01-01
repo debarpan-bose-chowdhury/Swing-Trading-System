@@ -5,15 +5,15 @@ run against each. The write, JSON and lock cases
 run against all four, the reused-process-id
 rule among them (a live process that started after its lock or take-over guard was written is not its holder; the start-time
 probe, _started, is patched as _running is).
-App, marketdata and portfolio, not hpo.core: a lock or a take-over guard holding no process id and written before the machine last started
-is stale (a live process id is busy even so), and a live lock older than staleAfterHours is named with its age.
+A lock or a take-over guard holding no process id and written before the machine last started is stale (a live process id is busy
+even so); one that isn't UTF-8 reads as holding none. App, marketdata and portfolio, not hpo.core: a live lock older than
+staleAfterHours is named with its age.
 App-only, and tested on app.fileio alone: an old-format lock taken over is named by its text (marketdata logs only
 checked fields, tests/marketdata/test_lock.py), read_json names the file, and a write the destination still refuses reads
 "<path> is open in another program" (marketdata's read_json and refusal message are tested in tests/marketdata/test_files.py).
-The marketdata lock differs from app.fileio's on purpose in three small ways, each on the safe side and tested in
+The marketdata lock differs from app.fileio's on purpose in two small ways, each on the safe side and tested in
 tests/marketdata/test_lock.py: on POSIX an os.kill error other than ProcessLookupError or PermissionError counts the holder
-as alive (app counts it dead), so a lock that may be live is never taken over; a lock file that isn't UTF-8 reads as holding
-no process id (app raises UnicodeDecodeError); and a Busy prints staleAfterHours with :g (6.0 reads "6"; app prints "6.0").
+as alive (app counts it dead), so a lock that may be live is never taken over; and a Busy prints staleAfterHours with :g (6.0 reads "6"; app prints "6.0").
 This suite is the one environment that can import every copy."""
 
 import os
@@ -36,6 +36,7 @@ from marketdata.storage import lock as marketdata_lock
 from portfolio import errors as portfolio_errors
 from portfolio import files as portfolio_files
 from strategy_sdk import files as sdk_files
+from tests.awkward_locks import check_awkward_lock_files
 from tests.pids import dead_pid
 
 LOCKS = [
@@ -44,7 +45,7 @@ LOCKS = [
     pytest.param(SimpleNamespace(locks=marketdata_lock, Busy=marketdata_errors.Busy), id="marketdata.lock"),
     pytest.param(SimpleNamespace(locks=portfolio_files, Busy=portfolio_errors.Busy), id="portfolio.files"),
 ]
-BOOT_LOCKS = [  # the copies with the before-boot rule and the staleAfterHours wording
+BOOT_LOCKS = [  # the copies with the staleAfterHours wording
     pytest.param(SimpleNamespace(locks=fileio, Busy=cli.Busy), id="app.fileio"),
     pytest.param(SimpleNamespace(locks=marketdata_lock, Busy=marketdata_errors.Busy), id="marketdata.lock"),
     pytest.param(SimpleNamespace(locks=portfolio_files, Busy=portfolio_errors.Busy), id="portfolio.files"),
@@ -457,39 +458,39 @@ def test_a_real_process_is_its_locks_holder_unless_it_started_after_the_lock_was
 
 
 # --- app and marketdata ----------------------------------------------------------------------------------------------
-def test_a_live_lock_or_guard_written_before_the_machine_started_is_busy(booted, tmp_path, monkeypatch):
+def test_a_live_lock_or_guard_written_before_the_machine_started_is_busy(impl, tmp_path, monkeypatch):
     """The before-boot test ran before the live-process test, so after the wall clock stepped forward (a time sync) a running
     holder's lock or take-over guard read as written before the boot and was taken over: two runs held it. A live process id
     is now always busy; the before-boot rule applies only to a file holding no process id."""
     path, guard = tmp_path / ".lock", tmp_path / ".lock.takeover"
     written = time.time() - 2 * 3600
-    monkeypatch.setattr(booted.locks, "_boot_time", lambda: time.time() - 3600)
-    monkeypatch.setattr(booted.locks, "_started", lambda pid: time.time() - 30 * 86400)  # started before its lock was written
+    monkeypatch.setattr(impl.locks, "_boot_time", lambda: time.time() - 3600)
+    monkeypatch.setattr(impl.locks, "_started", lambda pid: time.time() - 30 * 86400)  # started before its lock was written
     path.write_text(str(os.getppid()), encoding="utf-8")
     os.utime(path, (written, written))
-    with pytest.raises(booted.Busy, match=f"held by process {os.getppid()}$"), booted.locks.exclusive_lock(path):
+    with pytest.raises(impl.Busy, match=f"held by process {os.getppid()}$"), impl.locks.exclusive_lock(path):
         pass
     path.write_text(str(dead_pid()), encoding="utf-8")
     guard.write_text(str(os.getppid()), encoding="utf-8")
     os.utime(guard, (written, written))
-    with pytest.raises(booted.Busy, match=f"is being taken over by process {os.getppid()}$"), booted.locks.exclusive_lock(path):
+    with pytest.raises(impl.Busy, match=f"is being taken over by process {os.getppid()}$"), impl.locks.exclusive_lock(path):
         pass
     assert guard.read_text(encoding="utf-8") == str(os.getppid())
 
 
-def test_a_lock_holding_no_process_id_written_before_the_machine_started_is_taken_over(booted, tmp_path, monkeypatch, caplog):
+def test_a_lock_holding_no_process_id_written_before_the_machine_started_is_taken_over(impl, tmp_path, monkeypatch, caplog):
     path = tmp_path / ".lock"
     path.write_text("123 2026-12-15T09:00:00", encoding="utf-8")
     written = time.time() - 2 * 3600
     os.utime(path, (written, written))
-    monkeypatch.setattr(booted.locks, "_boot_time", lambda: time.time() - 3600)
-    with caplog.at_level("WARNING", logger=booted.locks.__name__), booted.locks.exclusive_lock(path):
+    monkeypatch.setattr(impl.locks, "_boot_time", lambda: time.time() - 3600)
+    with caplog.at_level("WARNING", logger=impl.locks.__name__), impl.locks.exclusive_lock(path):
         assert path.read_text(encoding="utf-8") == str(os.getpid())
     assert [r.getMessage().startswith(f"took over stale lock {path} of ") for r in caplog.records] == [True]
     assert list(tmp_path.iterdir()) == []
 
 
-def test_a_take_over_guard_holding_no_process_id_written_before_the_machine_started_is_cleared(booted, tmp_path, monkeypatch):
+def test_a_take_over_guard_holding_no_process_id_written_before_the_machine_started_is_cleared(impl, tmp_path, monkeypatch):
     """A crash between creating the guard and writing its process id can't leave exit 2 for good: after a restart the guard is
     removed and the stale lock taken over."""
     path, guard = tmp_path / ".lock", tmp_path / ".lock.takeover"
@@ -497,8 +498,8 @@ def test_a_take_over_guard_holding_no_process_id_written_before_the_machine_star
     guard.write_text("", encoding="utf-8")
     written = time.time() - 2 * 3600
     os.utime(guard, (written, written))
-    monkeypatch.setattr(booted.locks, "_boot_time", lambda: time.time() - 3600)
-    with booted.locks.exclusive_lock(path):
+    monkeypatch.setattr(impl.locks, "_boot_time", lambda: time.time() - 3600)
+    with impl.locks.exclusive_lock(path):
         assert path.read_text(encoding="utf-8") == str(os.getpid())
     assert list(tmp_path.iterdir()) == []
 
@@ -690,3 +691,42 @@ def test_portfolio_located_names_what_is_there_or_refuses(tmp_path):
     assert portfolio_files.located(tmp_path / "Sub" / "a.json") == (tmp_path / "Sub" / "a.json").resolve()
     with pytest.raises(FileNotFoundError, match="no such file"):
         portfolio_files.located(tmp_path / "Sub" / "b.json")
+
+
+@pytest.mark.parametrize("impl", LOCKS)
+def test_bytes_that_are_no_text_hold_no_process_id(impl, tmp_path):
+    """A lock spoiled by a power cut crashed three of the copies with UnicodeDecodeError (campaign suite 6)."""
+    path, guard, spoiled = tmp_path / ".lock", tmp_path / ".lock.takeover", bytes([255, 254, 0, 200])
+    path.write_bytes(spoiled)
+    with pytest.raises(impl.Busy, match="holds no process id"), impl.locks.exclusive_lock(path):
+        pass
+    guard.write_bytes(spoiled)
+    for p in (path, guard):
+        os.utime(p, (1e9, 1e9))  # 2001: before the machine started
+    with impl.locks.exclusive_lock(path):
+        assert path.read_text(encoding="utf-8") == str(os.getpid())
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("impl", LOCKS)
+def test_a_file_another_run_is_reading_is_removed_a_moment_later(impl, tmp_path, monkeypatch):
+    """Windows refuses to remove a file another process has open: the take-over then ended in a bare PermissionError."""
+    path, real, refused = tmp_path / ".lock", Path.unlink, []
+
+    def busy(self, missing_ok=False):
+        if self.name == ".lock.takeover" and len(refused) < 3:
+            refused.append(self)
+            raise PermissionError(13, "used by another process")
+        real(self, missing_ok=missing_ok)
+
+    path.write_text(str(dead_pid()), encoding="utf-8")
+    monkeypatch.setattr(Path, "unlink", busy)
+    with impl.locks.exclusive_lock(path):
+        assert path.read_text(encoding="utf-8") == str(os.getpid())
+    assert len(refused) == 3 and list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("impl", LOCKS)
+def test_lock_files_that_are_no_text_or_in_use_are_got_past(impl, tmp_path, monkeypatch):
+    """Each layer runs this check on its own copy as well (tests/awkward_locks.py)."""
+    check_awkward_lock_files(impl.locks, impl.Busy, tmp_path, monkeypatch)

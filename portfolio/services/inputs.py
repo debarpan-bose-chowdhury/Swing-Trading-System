@@ -60,7 +60,8 @@ def _rows(path: Path, cols: tuple[str, ...], optional: tuple[str, ...] = ()) -> 
         raise ValueError(f"{path}: column(s) {twice} given twice; the header is {','.join(cols + optional)}")
     reader.fieldnames = header
     out = []
-    for n, row in enumerate(reader, start=2):
+    for row in reader:
+        n = reader.line_num  # it skips empty lines, so counting rows would name another line
         clean = {k: (v or "").strip() for k, v in row.items() if k is not None}
         if None in row:
             raise ValueError(f"{path}: row {n}: more values than columns")

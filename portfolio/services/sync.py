@@ -149,12 +149,15 @@ def awaiting_since(store: EventStore, before: str) -> dict[str, str]:
 
 
 def _store_actions(market, book, stored: Mapping[str, Event], held: set[str], since: str, today: str) -> list[Event]:
-    """The store's splits, bonus issues, demergers and dividends of the held tickers with ex-dates in (since, today], a key once (an
+    """The store's splits, bonus issues, demergers and dividends of the tickers held, or sold since, with ex-dates in (since, today], a key once (an
     action the store learned late arrives on a later sync). A new split or bonus of a ticker whose split the record inferred
     from the broker (reconcile's INFERRED_SPLIT) on or after its ex-date comes with a Reverse of that inferred one first."""
     out = []
-    for e in market.actions(held, since, today):
+    sold = {pc.ticker for pc in book.pieces if pc.sell_day > since and instruments.is_delivery(pc.ticker)}  # a dividend is theirs too
+    for e in market.actions(held | sold, since, today):
         if e.key in stored or (e.kind in ("Split", "Bonus", "Demerger") and not _held_before(book, e)):
+            continue
+        if e.kind == "Dividend" and not any(book.earning(e.get("ticker"), part, e.day) for part in ("strategy", "own")):
             continue
         if e.kind in ("Split", "Bonus"):
             guessed = [k for k, x in stored.items() if x.kind == "Split" and x.source == "BROKER_AVG" and x.get("ticker") == e.get("ticker")

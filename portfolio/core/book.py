@@ -250,11 +250,18 @@ class Book:
                 self.intent_left[x.key] = left - take
                 qty -= take
 
+    def earning(self, t: str, part: str, ex_date: str) -> int:
+        """The part's shares of t that earn a dividend: held the evening before ex_date, sold on or after it or not. Shares bought on
+        the ex-date earn none."""
+        p = self.position(t, part)
+        sold = sum(pc.qty for pc in self.pieces
+                   if pc.ticker == t and pc.part == part and pc.sell_day >= ex_date > pc.buy_day and not pc.short)
+        return sold + (sum(lot.qty for lot in p.lots if lot.acquired < ex_date) if p else 0)
+
     def _dividend(self, e: Event) -> list[str]:
         t, flags = e.get("ticker"), []
         for part in ("strategy", "own"):
-            p = self.position(t, part)
-            qty = sum(lot.qty for lot in p.lots if lot.acquired < e.day) if p else 0  # shares bought on the ex-date earn none
+            qty = self.earning(t, part, e.day)
             if qty:
                 amount = qty * float(e.get("perShare"))
                 self.income.append((e.day, part, t, amount))
