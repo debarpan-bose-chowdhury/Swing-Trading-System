@@ -433,7 +433,7 @@ Tests are offline and need no market data. The first is the HPO suite (the same 
   a restart) is taken over the same way, with a warning saying the id was reused; elsewhere such a lock gives exit 2 naming
   that process: delete the lock when no run is going.
   Only a guard holding no process id (a crash in the instant between creating it and writing the id) gives exit 2 with a
-  message naming that file: delete it when no run is going.
+  message naming that file, until the machine restarts: delete it when no run is going.
 
 ## 17. When something goes wrong
 
