@@ -206,6 +206,11 @@ class RunTime(LiveEnv):
         report = self.ok()
         self.assertIn(f"Run time: {report.block['runSeconds']:.1f}s, within the 5-minute budget", report.lines)
 
+    def test_a_carried_index_close_is_named_in_the_mail(self):
+        self.assertNotIn("Index gaps", "\n".join(self.ok().lines))
+        self.index(days=[d for d in self.days if d != THURSDAY])
+        self.assertIn(f"Index gaps: NIFTY 50 had no close on {THURSDAY}; the previous close was used, as a backtest does", self.ok(force=True).lines)
+
     def test_a_run_over_the_budget_says_so_and_still_writes_its_signals(self):
         with patch.object(run, "monotonic", side_effect=[0.0, run.RUN_BUDGET_S + 12.0]):
             report = self.ok()
