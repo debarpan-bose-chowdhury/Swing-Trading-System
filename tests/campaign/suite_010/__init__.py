@@ -10,4 +10,4 @@ Plan, 500 cases (the prefix names the module):
 - shown (S10-SEE, 38): what a person reads when two things went wrong: digests, pages and mails name both, and no secret.
 """
 
-from tests.campaign.suite_010 import chain, guesses, limits, locks, pairs, sameday, together  # noqa: F401 - importing a module registers its cases
+from tests.campaign.suite_010 import chain, guesses, limits, locks, pairs, sameday, shown, together  # noqa: F401 - importing a module registers its cases

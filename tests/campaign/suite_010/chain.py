@@ -28,6 +28,7 @@ def day(what):
     if "split" in what:
         w.price("OLD", [250.0] * (len(w.days) - 1) + [125.0]); w.store_actions.append(Action("OLD", FRIDAY, "split", 2.0, None, "NSE")); held["OLD"] = [200, 125.0]
     if "dividend" in what: w.store_actions.append(Action("KEEP", FRIDAY, "dividend", None, 4.0, "NSE"))
+    w.cfg["gate"]["maxMissingShare"] = 0.5  # two stocks are held: at the live 10% one without a price stops the day, as documented
     if "noprice" in what: w.price("KEEP", [240.0] * (len(w.days) - 1), days=w.days[:-1])
     w.buckets(SmallCap=list(PRICE)); w.changed()
     if "t2t" in what: lists["t2t"] = ["OLD"]
