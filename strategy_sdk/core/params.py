@@ -106,12 +106,13 @@ class Param:
             if not _is_number(value):
                 raise SettingsInvalid(f"{name}: must be a finite number (got {value!r})")
             value = float(value)
-        if not self.low <= value <= self.high:
+        hair = GRID_TOLERANCE * max(1.0, abs(self.low), abs(self.high)) if self.kind == "float" and self.step is not None else 0
+        if not self.low - hair <= value <= self.high + hair:
             raise SettingsInvalid(f"{name}: {value!r} is outside {self.low}..{self.high}")
         if self.step is not None:
             k = round((value - self.low) / self.step)
             on_grid = self.low + k * self.step
-            if (self.kind == "int" and (value - self.low) % self.step) or abs(value - on_grid) > GRID_TOLERANCE * max(1.0, abs(self.low), abs(self.high)):
+            if (self.kind == "int" and (value - self.low) % self.step) or abs(value - on_grid) > hair:
                 raise SettingsInvalid(f"{name}: {value!r} is off the grid {self.low} + k x {self.step}")
             if self.kind == "float":
                 value = round(on_grid, 12)  # one stored value per grid point, so settings hashes stay stable

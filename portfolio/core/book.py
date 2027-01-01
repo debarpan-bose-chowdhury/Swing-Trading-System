@@ -31,6 +31,7 @@ leaves a later sale without shares is refused, and the book is left as it was.
 from collections import deque
 from collections.abc import Iterable
 from dataclasses import dataclass, field
+from math import prod
 
 from portfolio.core import lots as lotmod
 from portfolio.core.events import Event, thawed, validate
@@ -74,6 +75,7 @@ class Book:
         self.sell_opened: dict[str, str] = {}  # sell key -> the day its holding started ("" when nothing was held)
         self.flows: list[tuple[str, float]] = []  # (day, external flow into the strategy part)
         self.income: list[tuple[str, str, str, float]] = []  # (day, part, ticker, dividend amount)
+        self.splits: list[tuple[str, str, int, int]] = []  # (ticker, ex-date, shares before it, the same shares after it), both parts
         self.intents: dict[str, Event] = {}
         self.intent_left: dict[str, int] = {}  # intent key -> shares its strategy-part fills have not yet covered
         self.valuations: dict[str, Event] = {}  # day -> the day's Valued event
@@ -251,12 +253,18 @@ class Book:
                 qty -= take
 
     def earning(self, t: str, part: str, ex_date: str) -> int:
-        """The part's shares of t that earn a dividend: held the evening before ex_date, sold on or after it or not. Shares bought on
-        the ex-date earn none."""
+        """The part's shares of t that earn a dividend: held the evening before ex_date, sold on or after it or not, counted as they
+        were that evening (a split booked since is taken back out). Shares bought on the ex-date earn none."""
         p = self.position(t, part)
-        sold = sum(pc.qty for pc in self.pieces
+        sold = sum(self._as_on(t, pc.qty, ex_date, pc.sell_day) for pc in self.pieces
                    if pc.ticker == t and pc.part == part and pc.sell_day >= ex_date > pc.buy_day and not pc.short)
-        return sold + (sum(lot.qty for lot in p.lots if lot.acquired < ex_date) if p else 0)
+        return round(sold + (self._as_on(t, sum(lot.qty for lot in p.lots if lot.acquired < ex_date), ex_date) if p else 0))
+
+    def _as_on(self, t: str, qty: int, day: str, sold: str | None = None) -> float:
+        """qty shares of t held since before day, counted as on the evening before it: without the splits booked since with an ex-date
+        from day on (up to the day they were sold). Bonus shares are lots of their own, dated their ex-date, so they need none of this."""
+        return qty * prod(before / after for x, split_day, before, after in self.splits
+                          if x == t and split_day >= day and (sold is None or split_day <= sold))
 
     def _dividend(self, e: Event) -> list[str]:
         t, flags = e.get("ticker"), []
@@ -296,7 +304,14 @@ class Book:
         return flags
 
     def _split(self, e: Event) -> list[str]:
-        return self._scale(e, lambda lots, part: lotmod.split(lots, float(e.get("ratio"))))
+        def shares() -> int:
+            return sum(lot.qty for part in self.parts for p in [self.position(e.get("ticker"), part)] if p for lot in p.lots if lot.acquired < e.day)
+
+        before = shares()
+        flags = self._scale(e, lambda lots, part: lotmod.split(lots, float(e.get("ratio"))))
+        if before and (after := shares()):
+            self.splits.append((e.get("ticker"), e.day, before, after))
+        return flags
 
     def _bonus(self, e: Event) -> list[str]:
         return self._scale(e, lambda lots, part: lotmod.bonus(lots, float(e.get("ratio")), e.day, f"{e.key}:{part}")[1])
@@ -313,7 +328,7 @@ class Book:
                 lot.price /= ratio
             p.avg -= left / p.qty
             if part == "strategy":
-                self.flows.append((e.day, -sum(lot.qty for lot in lots) * float(e.get("valuePerShare"))))
+                self.flows.append((e.day, -round(self._as_on(t, sum(lot.qty for lot in lots), e.day)) * float(e.get("valuePerShare"))))
         return []
 
     def _cashflow(self, e: Event) -> list[str]:
@@ -487,7 +502,7 @@ class Book:
                 "intents": [_event_dict(x) for x in self.intents.values()],
                 "intentLeft": dict(self.intent_left), "valuations": [_event_dict(x) for x in self.valuations.values()],
                 "corrected": sorted(self.corrected), "voided": sorted(self.voided), "estimated": dict(self.estimated),
-                "strategies": [list(s) for s in self.strategies]}
+                "strategies": [list(s) for s in self.strategies], **({"splits": [list(s) for s in self.splits]} if self.splits else {})}
 
     @classmethod
     def restore(cls, state: dict, keep_log: bool = False, log: Iterable[Event] = ()) -> "Book":
@@ -508,6 +523,7 @@ class Book:
         b.corrected, b.voided = set(state["corrected"]), set(state["voided"])
         b.estimated = dict(state["estimated"])
         b.strategies = [tuple(s) for s in state.get("strategies", [])]  # snapshots from before go-live dates were recorded have none
+        b.splits = [tuple(s) for s in state.get("splits", [])]  # left out while there is none
         b.log = list(log)
         b._base = state
         return b

@@ -95,3 +95,14 @@ class TestSettings:
         with pytest.raises(AttributeError, match="no setting 'nope'"):
             _ = s.nope
         assert "top_n" in repr(s)
+
+
+def test_a_rounding_hair_is_forgiven_at_the_limits_too():
+    """3 x 0.1 is 0.30000000000000004: taken between the limits, refused at one (campaign suite 7)."""
+    p = Param.float(0.0, 0.3, default=0.0, step=0.1)
+    assert p.check("a", 3 * 0.1) == 0.3 and p.check("a", -1e-12) == 0.0
+    for v in (0.3001, 0.4, -0.0001):
+        with pytest.raises(SettingsInvalid, match="outside 0.0..0.3"):
+            p.check("a", v)
+    with pytest.raises(SettingsInvalid, match="outside"):
+        Param.float(0.0, 0.3, default=0.0).check("a", 3 * 0.1)  # no steps, no grid to be a hair off

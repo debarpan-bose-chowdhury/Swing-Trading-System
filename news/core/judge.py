@@ -108,5 +108,5 @@ def judge(claim: Claim, items: Iterable[Item], failed: Iterable[str] = ()) -> Ve
         return Verdict(None, 0.0, (), failed)
     sure = {kind: 1 - 0.5 ** len(said) for kind, said in by.items()}
     facts = [k for k in FACTS if sure.get(k, 0) >= CONFIRMED]
-    kind = max(facts or sure, key=lambda k: (sure[k], k in FACTS))  # of equals, a fact; then the first: dicts and FACTS keep their order
+    kind = max(facts or sorted(sure, key=[*FACTS, *sure].index), key=lambda k: (sure[k], k in FACTS))  # of equals, a fact; then FACTS' order
     return Verdict(kind, round(sure[kind], 4), tuple(by[kind].values()), failed)
