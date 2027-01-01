@@ -151,8 +151,9 @@ def awaiting_since(store: EventStore, before: str) -> dict[str, str]:
 def _store_actions(market, book, stored: Mapping[str, Event], held: set[str], since: str, today: str) -> list[Event]:
     """The store's splits, bonus issues, demergers and dividends of the tickers held, or sold since, with ex-dates in (since, today], a key once (an
     action the store learned late arrives on a later sync). A new split or bonus of a ticker whose split the record inferred
-    from the broker (reconcile's INFERRED_SPLIT) on or after its ex-date comes with a Reverse of that inferred one first; so does one
-    whose new shares the record took for a missed buy, while those shares are all still held."""
+    from the broker (reconcile's INFERRED_SPLIT) on or after its ex-date comes with a Reverse of that inferred one; so does one whose
+    new shares the record took for a missed buy, while those shares are all still held. The Reverse comes after a bonus, which gives a sale
+    made since its shares. A split cannot (ADR 0009), so after a sale the inferred one stays in place of the store's: the same shares and cost."""
     out = []
     sold = {pc.ticker for pc in book.pieces if pc.sell_day > since and instruments.is_delivery(pc.ticker)}  # a dividend is theirs too
     for e in market.actions(held | sold, since, today):
@@ -167,9 +168,12 @@ def _store_actions(market, book, stored: Mapping[str, Event], held: set[str], si
                 lots = {lot.lot_id: lot.qty for part in book.parts if (p := book.position(e.get("ticker"), part)) for lot in p.lots}
                 bought = credited_as_buy(book, e.get("ticker"), float(e.get("ratio")), e.day)
                 guessed = bought if all(lots.get(k) == int(stored[k].get("qty")) for k in bought) else []
+            elif e.kind == "Split" and any(pc.ticker == e.get("ticker") and pc.sell_day >= min(stored[k].day for k in guessed) for pc in book.pieces):
+                continue
             if guessed:
-                out.append(Event(PORTFOLIO, "strategy", today, "Reverse", f"REV-{e.key}", {"keys": guessed, "reason": "the store's action"},
-                                 "STORE_ACTION"))
+                back = Event(PORTFOLIO, "strategy", today, "Reverse", f"REV-{e.key}", {"keys": guessed, "reason": "the store's action"}, "STORE_ACTION")
+                out += [e, back] if e.kind == "Bonus" else [back, e]
+                continue
         out.append(e)
     return out
 

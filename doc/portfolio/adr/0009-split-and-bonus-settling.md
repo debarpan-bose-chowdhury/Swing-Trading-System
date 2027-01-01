@@ -50,6 +50,10 @@ so the lots end as if the store had known in time. The same is done when shares 
 credited the new ones before the store knew: the value no longer matched, so they were booked as a missed buy. If some of those have
 been sold since, the missed buy stays, and the count is settled by an estimated sale.
 
+After a sale since the inferred split (1 Jan 2027: the sync failed every day, as the sale was left without shares): a bonus is booked
+before the inferred split is reversed, so the sale has its shares and the bonus lot its zero cost; the store's split is not booked at
+all, as the inferred one already gives the same shares and cost.
+
 A split, bonus or dividend applies only to the lots bought before its ex-date: shares bought on or after the ex-date already
 trade at the new price.
 
