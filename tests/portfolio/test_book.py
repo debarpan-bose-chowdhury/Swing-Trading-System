@@ -1,5 +1,7 @@
 """The book: fills, the running average and holding start, sessions, dividends, write-offs, parts, corrections, reversals."""
 
+import json
+
 import pytest
 
 from portfolio.core.book import Book, fold
@@ -261,6 +263,47 @@ def test_a_demerger_learned_after_a_later_split_takes_out_the_value_of_its_day()
     demerger = ev("Demerger", D2, key="dm", ticker="A", ratio=1.25, valuePerShare=20.0, source="STORE_ACTION")
     told, late = (fold(Book("p", 100_000.0), [bought, *x]) for x in ([demerger, split], [split, demerger]))
     assert told.flows == late.flows == [(D2, -200.0)]
+
+
+LATE = {"bonus": ev("Bonus", D2, key="x", ticker="A", ratio=2.0, source="STORE_ACTION"),
+        "demerger": ev("Demerger", D2, key="x", ticker="A", ratio=1.25, valuePerShare=20.0, source="STORE_ACTION"),
+        "dividend": ev("Dividend", D2, key="x", ticker="A", perShare=2.0, source="STORE_ACTION")}
+SINCE = {"some sold": [fill("Sell", "A", 4, 90.0, D2)], "all sold": [fill("Sell", "A", 10, 90.0, D2)],
+         "the new shares sold too": [fill("Sell", "A", 20, 50.0, D3)],
+         "bought, then sold past the old": [fill("Buy", "A", 6, 60.0, D2), fill("Sell", "A", 13, 90.0, D3)],
+         "some moved": [ev("Move", D3, key="m", ticker="A", qty=4, to="own", closeValue=200.0)],
+         "sold, moved, sold by the owner": [fill("Sell", "A", 2, 90.0, D2, key="s1"),
+                                            ev("Move", D2, key="m", ticker="A", qty=5, to="own", closeValue=200.0),
+                                            fill("Sell", "A", 3, 90.0, D2, "own", key="s2")]}
+
+
+@pytest.mark.parametrize("saved", [False, True], ids=["ran on", "saved in between"])
+@pytest.mark.parametrize("later", SINCE)
+@pytest.mark.parametrize("action", LATE)
+def test_an_action_learned_after_later_trades_leaves_the_book_told_in_time(action, later, saved):
+    """It counted only the shares still held, and for whoever holds them now (campaign suite 8)."""
+    if later == "the new shares sold too" and action != "bonus":
+        return  # only a bonus gives the ten shares more
+    first, late = [fill("Buy", "A", 10, 100.0, D1)], LATE[action]
+    told, heard = fold(Book("p", 100_000.0), [*first, late, *SINCE[later]]), fold(Book("p", 100_000.0), [*first, *SINCE[later]])
+    if saved:
+        heard = Book.restore(json.loads(json.dumps(heard.snapshot())))
+    heard.apply(late)
+    assert heard.cash == told.cash and sorted(heard.flows) == sorted(told.flows) and heard.income == told.income
+    assert heard.pieces == told.pieces and heard.oversold == told.oversold and heard.sell_opened == told.sell_opened
+    for part in told.parts:
+        ours, theirs = heard.positions(part), told.positions(part)
+        assert {t: (p.qty, p.opened, list(p.lots)) for t, p in ours.items()} == {t: (p.qty, p.opened, list(p.lots)) for t, p in theirs.items()}
+        assert [p.avg for p in ours.values()] == pytest.approx([p.avg for p in theirs.values()])
+
+
+@pytest.mark.parametrize("kind", ["Split", "Bonus"])
+def test_a_dividend_booked_before_an_earlier_split_or_bonus_is_paid_on_its_shares(kind):
+    first = [fill("Buy", "A", 10, 100.0, D1), fill("Buy", "A", 4, 100.0, D1, "own", key="o")]
+    action = ev(kind, D2, key="x", ticker="A", ratio=5.0, source="STORE_ACTION")
+    dividend = ev("Dividend", D3, key="d", ticker="A", perShare=2.0, source="STORE_ACTION")
+    told, late = fold(Book("p", 1000.0), [*first, action, dividend]), fold(Book("p", 1000.0), [*first, dividend, action])
+    assert late.income == told.income == [(D3, "strategy", "A", 100.0), (D3, "own", "A", 40.0)] and late.cash == told.cash
 
 
 def test_a_book_without_splits_keeps_the_snapshot_it_had():

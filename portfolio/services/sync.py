@@ -182,9 +182,11 @@ def _action_waits(market, store: EventStore, today: str, grace: int) -> bool:
 
 
 def _held_before(book, e: Event) -> bool:
-    """Whether either part holds a lot of the action's ticker bought before its ex-date: a split or bonus scales only those, so
-    without one it changes nothing, and reconcile must not wait for its credit (an unseeded holding first seen on
-    the ex-date goes the AWAITING_STORE way instead)."""
+    """Whether either part holds a lot of the action's ticker bought before its ex-date: a split scales only those, so without one it
+    changes nothing, and reconcile must not wait for its credit (an unseeded holding first seen on the ex-date goes the
+    AWAITING_STORE way instead). A bonus or demerger also belongs to shares sold since."""
+    if e.kind != "Split":
+        return any(book.earning(e.get("ticker"), part, e.day) for part in ("strategy", "own"))
     return any(lot.acquired < e.day for part in ("strategy", "own") if (p := book.positions(part).get(e.get("ticker"))) for lot in p.lots)
 
 

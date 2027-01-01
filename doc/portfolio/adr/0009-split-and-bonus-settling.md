@@ -56,9 +56,10 @@ The shadow asks the store over the same window, so a late action reaches it too.
 ## Consequences
 
 - No gap stays unexplained: each one is waiting (with a date), overdue (named for Deba, the sync partial) or settled.
-- A late action is booked on today's lots: a dividend the store learns of after the shares were sold is not credited, and a
-  split learnt late leaves a sale made between its ex-date and the sync in the old shares' units. The store's lag is usually
-  a day, so this is rare; an OTHER cash-flow row or a correction fixes it.
+- A late dividend, bonus or demerger counts the shares of the evening before its ex-date, sold or moved to the other part since or
+  not, and the trades after it are told again on top (`Book._late`); a dividend already booked is paid again on the shares an
+  earlier split or bonus makes them. A split learnt late still leaves a sale made between its ex-date and the sync in the old
+  shares' units. The store's lag is usually a day, so this is rare; a correction fixes it.
 - An inferred split carries the broker's ratio and source `BROKER_AVG`, so `verify` and the journal show where it came from;
   its fraction-of-a-share cash is not known (Angel One pays it into the bank) and is not booked.
 - A bonus the store never learns of is booked as a split of the same ratio: the lots' dates and total cost are the same, only

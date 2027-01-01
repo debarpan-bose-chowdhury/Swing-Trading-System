@@ -212,6 +212,22 @@ Angle: rules that must hold for any input, each tried on many random examples (a
 | S7-NEW-001 | Of two unconfirmed facts in the news, the one that came first was the verdict. |
 | S7-SET-009 | A setting a rounding hair off its step (3 x 0.1) was refused at its limit and taken between the limits. |
 
+## Suite 8 (run on Beast 2027-01-01: 500 cases, 476 passed, 24 defects)
+
+Angle: a fact that reaches the record late must leave the book that was told in time; and every limit at its exact edge.
+
+| Case | What was wrong |
+|---|---|
+| S8-BOK-027, 029, S8-LAT-015, 016, 039, 040, 055, 056 | A bonus learned after shares were sold on or after its ex-date left out the bonus shares of those sold. |
+| S8-LAT-021, 022, 044, 045, 059, 060 | A demerger learned after such a sale: the sold shares kept the whole cost, and the value that left was too small. |
+| S8-LAT-012, 017, 036, 041 | A dividend booked before an earlier split or bonus was known stayed paid on the old share count. |
+| S8-LAT-009, 018, 024 | A late dividend, bonus or demerger went to the part that holds the shares now, not the one that held them then. |
+| S8-BOK-046 | A fall of exactly 15% raised the alarm for more than 15%. |
+| S8-SDK-035 | A change of exactly the no-trade band's width was traded. |
+| S8-SIM-006 | The backtest's volume cap (off by default) lost a share at 7%, 29% and others. |
+
+Left as it is (ADR 0009): a split learned late leaves a sale made since its ex-date in the old shares' units.
+
 ## Checks with no finding
 
 - All 11 locks: every package comes from PyPI, every file has a hash, and `uv lock --check` passes for each.

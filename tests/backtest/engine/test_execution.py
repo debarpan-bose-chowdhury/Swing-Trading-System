@@ -154,6 +154,7 @@ class VolumeCapTests(unittest.TestCase):
     def test_max_qty(self):
         cap = VolumeCap({"LargeCap": 0.01, "SmallCap": 0.005})
         self.assertEqual(cap.max_qty("LargeCap", 12_345), 123)
+        self.assertEqual([VolumeCap({"LargeCap": p / 100}).max_qty("LargeCap", 100) for p in range(1, 101)], list(range(1, 101)))  # 29% gave 28
         self.assertEqual(cap.max_qty("SmallCap", 12_345), 61)
         self.assertIsNone(cap.max_qty("MidCap", 12_345))  # no cap for the bucket: off
         self.assertEqual(cap.max_qty("LargeCap", float("nan")), 0)  # no known volume: nothing fills

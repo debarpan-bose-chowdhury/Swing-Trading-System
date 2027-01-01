@@ -49,3 +49,9 @@ def test_the_index_carries_on_after_all_the_money_was_taken_out():
     out, _ = nav_row("2026-01-02", 0.0, 0.0, -130000.0, prev(130000.0, 1.3))
     assert (out["nav"], out["twr_index"]) == (0.0, 1.3)
     assert nav_row("2026-01-05", 0.0, 50000.0, 50000.0, out)[0]["twr_index"] == 1.3
+
+
+def test_a_move_of_exactly_the_alarms_size_is_not_above_it():
+    """700 to 595 is -15% and a rounding hair more in floats (campaign suite 8)."""
+    alarm = {nav: nav_row("2026-01-06", nav, 0.0, 0.0, {"nav": 700.0, "twr_index": 1.0})[1] for nav in (595.0, 594.99, 805.0, 805.01)}
+    assert alarm == {595.0: False, 594.99: True, 805.0: False, 805.01: True}

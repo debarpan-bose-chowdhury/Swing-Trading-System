@@ -18,7 +18,7 @@ def nav_row(asof: str, positions_value: float, cash: float, flow: float, prev: M
     twr = 1.0 if prev is None else float(prev["twr_index"])
     if prev is not None and prev["nav"] > 0:
         twr = twr * (nav - flow) / prev["nav"]
-    jump = prev is not None and prev["nav"] > 0 and flow == 0 and abs(nav / prev["nav"] - 1) > JUMP
+    jump = prev is not None and prev["nav"] > 0 and flow == 0 and abs(nav / prev["nav"] - 1) > JUMP + 1e-12  # a move of exactly JUMP is not above it
     return {"date": asof, "positions_value": round(positions_value, 2), "cash": round(cash, 2), "nav": round(nav, 2),
             "flow": round(flow, 2), "twr_index": round(twr, 10)}, bool(jump)
 

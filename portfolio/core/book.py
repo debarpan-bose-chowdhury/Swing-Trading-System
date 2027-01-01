@@ -14,6 +14,8 @@ Book-keeping rules (the old backtest ledger's, kept bit for bit; tests/backtest/
 - a demerger leaves the share count and lowers each lot's cost by its price ratio: the rest of the cost belongs to the new company's
   shares, which the broker credits later (they join the own part as any holding not seen before). In the strategy part the value that
   left is an external flow, so the return index does not read it as a loss;
+- an action that reaches the record after later trades counts the shares of the evening before its ex-date, sold or moved since or
+  not (`_evening`, `_late`, `_repaid`); only a split learned late leaves a sale made since in the old shares' units;
 - dividends, splits, bonus issues, demergers, moves, write-offs and corrections need settled positions: under PER_SESSION a pending fill makes
   them raise (the old ledger's rule); under PER_FILL they close the session first (the live sync books a day's moves after its fills);
 - dividends and write-offs round cash at once under both policies; a write-off settles at once;
@@ -29,7 +31,7 @@ leaves a later sale without shares is refused, and the book is left as it was.
 """
 
 from collections import deque
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from math import prod
 
@@ -76,6 +78,8 @@ class Book:
         self.flows: list[tuple[str, float]] = []  # (day, external flow into the strategy part)
         self.income: list[tuple[str, str, str, float]] = []  # (day, part, ticker, dividend amount)
         self.splits: list[tuple[str, str, int, int]] = []  # (ticker, ex-date, shares before it, the same shares after it), both parts
+        self.moves: list[tuple] = []  # (ticker, day, from, to, key, the ticker's last sale before it, [[lot, shares], ...])
+        self.oversold: list[tuple] = []  # (ticker, day, part, sale key, shares beyond what was held, price, charges per share)
         self.intents: dict[str, Event] = {}
         self.intent_left: dict[str, int] = {}  # intent key -> shares its strategy-part fills have not yet covered
         self.valuations: dict[str, Event] = {}  # day -> the day's Valued event
@@ -220,12 +224,11 @@ class Book:
             self.sell_opened[e.key] = p.opened if p else ""
             if e.source == "ESTIMATED":
                 self.estimated[e.key] = part
-            if p is None:
+            if p is None or qty > p.qty:
                 flags.append(f"OVERSELL:{t}")
-            else:
+                self.oversold.append((t, e.day, part, e.key, qty - (p.qty if p else 0), price, cps))
+            if p is not None:
                 sold = min(qty, p.qty)
-                if qty > p.qty:
-                    flags.append(f"OVERSELL:{t}")
                 self.pieces += lotmod.reduce_fifo(p.lots, sold, t, e.key, price, cps, e.day, part)
                 p.qty -= sold
                 if p.qty <= 0:
@@ -252,19 +255,110 @@ class Book:
                 self.intent_left[x.key] = left - take
                 qty -= take
 
+    def _evening(self, t: str, ex_date: str) -> dict[str, list[Lot]]:
+        """Each part's lots of t as they stood on the evening before ex_date, in the shares of that evening, and after them the lots
+        bought since: what was sold or moved to the other part since is put back. Copies: the book is not changed."""
+        pool: dict[str, dict[str, Lot]] = {"strategy": {}, "own": {}}
+
+        def put(part: str, lot: Lot) -> None:
+            if lot.lot_id in pool[part]:
+                pool[part][lot.lot_id].qty += lot.qty
+            else:
+                pool[part][lot.lot_id] = lot
+
+        for pc in self.pieces:
+            if pc.ticker == t and pc.sell_day >= ex_date and not pc.short:  # a piece keeps no source: a fill, unless its lot is still held
+                put(pc.part, Lot(pc.lot_id, self._as_on(t, pc.qty, ex_date, pc.sell_day), pc.buy_price, pc.buy_cps, pc.buy_day, "FILL"))
+        for part in self.parts:
+            p = self.position(t, part)
+            for lot in p.lots if p else ():
+                put(part, Lot(lot.lot_id, self._as_on(t, lot.qty, ex_date), lot.price, lot.cps, lot.acquired, lot.source))
+                pool[part][lot.lot_id].source = lot.source
+        for ticker, day, src, dst, _, _, moved in reversed(self.moves):
+            for lot_id, qty in moved if ticker == t and day >= ex_date else ():
+                if (lot := pool[dst].get(lot_id)) is not None:
+                    back = self._as_on(t, qty, ex_date, day)
+                    lot.qty -= back
+                    put(src, Lot(lot_id, back, lot.price, lot.cps, lot.acquired, lot.source))
+        return {part: sorted((lot for lot in lots.values() if lot.qty > 0), key=lambda lot: lot.acquired) for part, lots in pool.items()}
+
     def earning(self, t: str, part: str, ex_date: str) -> int:
-        """The part's shares of t that earn a dividend: held the evening before ex_date, sold on or after it or not, counted as they
-        were that evening (a split booked since is taken back out). Shares bought on the ex-date earn none."""
-        p = self.position(t, part)
-        sold = sum(self._as_on(t, pc.qty, ex_date, pc.sell_day) for pc in self.pieces
-                   if pc.ticker == t and pc.part == part and pc.sell_day >= ex_date > pc.buy_day and not pc.short)
-        return round(sold + (self._as_on(t, sum(lot.qty for lot in p.lots if lot.acquired < ex_date), ex_date) if p else 0))
+        """The part's shares of t that earn a dividend: held the evening before ex_date, sold or moved on or after it or not, counted as
+        they were that evening (a split booked since is taken back out). Shares bought on the ex-date earn none."""
+        return round(sum(lot.qty for lot in self._evening(t, ex_date)[part] if lot.acquired < ex_date))
 
     def _as_on(self, t: str, qty: int, day: str, sold: str | None = None) -> float:
         """qty shares of t held since before day, counted as on the evening before it: without the splits booked since with an ex-date
         from day on (up to the day they were sold). Bonus shares are lots of their own, dated their ex-date, so they need none of this."""
         return qty * prod(before / after for x, split_day, before, after in self.splits
                           if x == t and split_day >= day and (sold is None or split_day <= sold))
+
+    def _late(self, e: Event, act: Callable[["Book"], list[str]]) -> list[str]:
+        """Apply act (a bonus or a demerger) to the lots of the evening before its ex-date. When shares were sold or moved since (the
+        action reached the record late), the ticker alone is told again in a small book: that evening's lots, the action, then
+        the buys, sales and moves after it. Money already booked for those stays as it is.
+        shortcut: not when a split came in between (never within ten days in 18 years of the store); act then takes today's lots."""
+        t, x = e.get("ticker"), e.day
+        gone = [pc for pc in self.pieces if pc.ticker == t and pc.sell_day >= x and not pc.short]
+        moves, over = ([r for r in rows if r[0] == t and r[1] >= x] for rows in (self.moves, self.oversold))
+        if not (gone or moves or over) or any(s[0] == t and s[1] >= x for s in self.splits):
+            return act(self)
+        small, todo = Book(self.portfolio), []
+        order = {k: i for i, k in enumerate(dict.fromkeys(pc.sell_key for pc in self.pieces if pc.ticker == t))}
+        for part, lots in self._evening(t, x).items():
+            old, since = [lot for lot in lots if lot.acquired < x], [lot for lot in lots if lot.acquired >= x]
+            todo += [((lot.acquired, 0, 0), lot, part) for lot in since]
+            if not old:
+                continue
+            p, n = self.position(t, part), sum(lot.qty for lot in old)
+            untouched = p is not None and not since and not moves  # a sale leaves the average as it was
+            avg = p.avg if untouched else sum(lot.qty * lot.price for lot in old) / n
+            starts = [*([p.opened] if p else []), *(self.sell_opened.get(pc.sell_key, "") for pc in gone if pc.part == part)]
+            opened = next((d for d in starts if d == "UNKNOWN" or "" < d < x), old[0].acquired)
+            small.parts[part].positions[t] = Position(n, avg, opened, p.entry_source if p else ENTRY_SOURCE[old[0].source], deque(old))
+        flags = act(small)
+        self._cash = cents(self._cash + small._cash)
+        self.flows += small.flows
+        sales: dict[str, list] = {}  # key -> day, part, price, charges per share, quantity
+        for key, day, part, price, cps, qty in [*((pc.sell_key, pc.sell_day, pc.part, pc.sell_price, pc.sell_cps, pc.qty) for pc in gone),
+                                                *((key, day, part, price, cps, qty) for _, day, part, key, qty, price, cps in over)]:
+            sales.setdefault(key, [day, part, price, cps, 0])[4] += qty
+        todo += [((s[0], 1, order.get(key, len(order))), key, s) for key, s in sales.items()]
+        todo += [((m[1], 1, order.get(m[5], -1) + 0.5), m, None) for m in moves]
+        for _, what, how in sorted(todo, key=lambda row: row[0]):
+            if isinstance(what, Lot):
+                small._settle(Event(self.portfolio, how, what.acquired, "Buy", what.lot_id, {
+                    "ticker": t, "qty": what.qty, "price": what.price, "charges": what.cps * what.qty}, what.source))
+            elif isinstance(what, str):
+                day, part, price, cps, qty = how
+                small._settle(Event(self.portfolio, part, day, "Sell", what, {"ticker": t, "qty": qty, "price": price, "charges": cps * qty}, "FILL"))
+            else:
+                _, day, src, dst, key, _, moved = what
+                small._move(Event(self.portfolio, src, day, "Move", key, {
+                    "ticker": t, "qty": sum(q for _, q in moved), "to": dst, "closeValue": 0.0}, "MANUAL"))
+        for part in self.parts:
+            self.parts[part].positions.pop(t, None)
+            self.parts[part].positions.update(small.parts[part].positions)
+        told = {id(pc) for pc in gone}
+        self.pieces = [pc for pc in self.pieces if id(pc) not in told] + small.pieces
+        self.moves = [m for m in self.moves if m not in moves] + small.moves
+        self.oversold = [o for o in self.oversold if o not in over] + small.oversold
+        self.sell_opened.update(small.sell_opened)
+        return flags
+
+    def _repaid(self, e: Event, act: Callable[[], list[str]]) -> list[str]:
+        """Run act (a split or bonus), then pay the dividends already booked with a later ex-date on the shares it makes them."""
+        t = e.get("ticker")
+        paid = {i: self.earning(t, part, day) for i, (day, part, ticker, _) in enumerate(self.income) if ticker == t and day > e.day}
+        flags = act()
+        for i, before in paid.items():
+            day, part, _, amount = self.income[i]
+            right = amount * self.earning(t, part, day) / before if before else amount
+            if right != amount:
+                self.income[i] = (day, part, t, right)
+                if part == "strategy":
+                    self._cash = cents(self._cash + right - amount)
+        return flags
 
     def _dividend(self, e: Event) -> list[str]:
         t, flags = e.get("ticker"), []
@@ -307,16 +401,25 @@ class Book:
         def shares() -> int:
             return sum(lot.qty for part in self.parts for p in [self.position(e.get("ticker"), part)] if p for lot in p.lots if lot.acquired < e.day)
 
-        before = shares()
-        flags = self._scale(e, lambda lots, part: lotmod.split(lots, float(e.get("ratio"))))
-        if before and (after := shares()):
-            self.splits.append((e.get("ticker"), e.day, before, after))
-        return flags
+        def scale() -> list[str]:
+            before = shares()
+            flags = self._scale(e, lambda lots, part: lotmod.split(lots, float(e.get("ratio"))))
+            if before and (after := shares()):
+                self.splits.append((e.get("ticker"), e.day, before, after))
+            return flags
+
+        return self._repaid(e, scale)
 
     def _bonus(self, e: Event) -> list[str]:
-        return self._scale(e, lambda lots, part: lotmod.bonus(lots, float(e.get("ratio")), e.day, f"{e.key}:{part}")[1])
+        def issue(book: Book) -> list[str]:
+            return book._scale(e, lambda lots, part: lotmod.bonus(lots, float(e.get("ratio")), e.day, f"{e.key}:{part}")[1])
+
+        return self._repaid(e, lambda: self._late(e, issue))
 
     def _demerger(self, e: Event) -> list[str]:
+        return self._late(e, lambda book: book._part_off(e))
+
+    def _part_off(self, e: Event) -> list[str]:
         t, ratio = e.get("ticker"), float(e.get("ratio"))
         for part in ("strategy", "own"):
             p = self.position(t, part)
@@ -365,6 +468,8 @@ class Book:
         p.qty -= qty
         if p.qty == 0:
             del self.parts[src].positions[t]
+        last = next((pc.sell_key for pc in reversed(self.pieces) if pc.ticker == t), "")
+        self.moves.append((t, e.day, src, dst, e.key, last, [[lot.lot_id, lot.qty] for lot in moved]))
         value = float(e.get("closeValue"))
         self.flows.append((e.day, value if dst == "strategy" else -value))
         return []
@@ -502,7 +607,8 @@ class Book:
                 "intents": [_event_dict(x) for x in self.intents.values()],
                 "intentLeft": dict(self.intent_left), "valuations": [_event_dict(x) for x in self.valuations.values()],
                 "corrected": sorted(self.corrected), "voided": sorted(self.voided), "estimated": dict(self.estimated),
-                "strategies": [list(s) for s in self.strategies], **({"splits": [list(s) for s in self.splits]} if self.splits else {})}
+                "strategies": [list(s) for s in self.strategies],
+                **{k: [list(r) for r in rows] for k in ("splits", "moves", "oversold") if (rows := getattr(self, k))}}
 
     @classmethod
     def restore(cls, state: dict, keep_log: bool = False, log: Iterable[Event] = ()) -> "Book":
@@ -523,7 +629,7 @@ class Book:
         b.corrected, b.voided = set(state["corrected"]), set(state["voided"])
         b.estimated = dict(state["estimated"])
         b.strategies = [tuple(s) for s in state.get("strategies", [])]  # snapshots from before go-live dates were recorded have none
-        b.splits = [tuple(s) for s in state.get("splits", [])]  # left out while there is none
+        b.splits, b.moves, b.oversold = ([tuple(r) for r in state.get(k, [])] for k in ("splits", "moves", "oversold"))  # left out while there is none
         b.log = list(log)
         b._base = state
         return b
