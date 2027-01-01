@@ -61,11 +61,12 @@ def go(g, days, stocks, n=None, seed=None, account=None, divs=None, want=None, p
 def fl(x): return x.r.fills.astype(object).where(x.r.fills.notna(), None).values.tolist()
 def nv(x): return x.r.nav[["date", "nav", "cash", "twr_index"]].values.tolist()
 def moved(x): return sum((-1 if f.side == "BUY" else 1) * f.qty * f.price - f.charges for f in x.r.fills.itertuples())
-def told(fills, cash, rounding=Rounding.PER_FILL):
-    """The real record told of the same fills, one event each."""
-    b = Record("t", cash, rounding)
-    for i, f in enumerate(fills): b.apply(Event("t", "strategy", f["trade_date"], "Buy" if f["side"] == "BUY" else "Sell", f"k{i}", dict(ticker=f["ticker"], qty=f["qty"], price=f["price"], charges=f["charges"]), "FILL"))
-    return b
+def moves(f): return round((-1 if f["side"] == "BUY" else 1) * f["qty"] * f["price"] - f["charges"], 2)
+def fact(i, f): return Event("t", "strategy", f["trade_date"], "Buy" if f["side"] == "BUY" else "Sell", f"k{i}", dict(ticker=f["ticker"], qty=f["qty"], price=f["price"], charges=f["charges"], cashDelta=moves(f)), "FILL")
+def told(fills, cash, rounding=Rounding.PER_FILL, first=0, b=None):
+    """The real record told of the same fills, one event each, its evenings closed as the days pass."""
+    from portfolio.core.book import fold
+    return fold(b or Record("t", cash, rounding), [fact(i, f) for i, f in enumerate(fills, first)])
 def paid(g, days, n=5): return NS(by_date={d: [(t, round(g.uniform(0.5, 9), 2)) for t in g.sample(NAMES, 2)] for d in g.sample(days[2:], n)})
 def random_fills(g, n=40):
     """Legal fills over n days, several a day, in the engine's layout."""
@@ -120,7 +121,7 @@ rows = [
     law("architect", "The simulated book is the book the record keeps of the same fills: cash, shares, lots and averages", "f = random_fills(g); l = booked(f); b = told(l.fills, 1e7); q = lambda p: {t: [h.qty, h.avg, h.opened, [[y.qty, y.price, y.cps, y.acquired] for y in h.lots]] for t, h in p.items()}; return [l.cash, q(l.positions())], [b.cash, q(b.positions())]", n=12),
     law("economist", "Each sale's gain, and whether it is long, is the same in both", "f = random_fills(g); l = booked(f); b = told(l.fills, 1e7); a = fifo_pieces(pd.DataFrame(l.fills)); return sorted([r.ticker, r.buy_date, r.sell_date, r.qty, r.pnl, r.long] for r in a.itertuples()), sorted([p.ticker, p.buy_day, p.sell_day, p.qty, p.pnl, p.long] for p in b.pieces)", n=12),
     law("economist", "The pieces of the sales hold every share sold once, and every sale's charges", "f = random_fills(g); l = booked(f); p = fifo_pieces(pd.DataFrame(l.fills)); s = [y for y in f if y['side'] == 'SELL']; return [int(p.qty.sum()), float((p.qty * p.sell_cps).sum())], [sum(y['qty'] for y in s), sum(y['charges'] for y in s)]", n=12),
-    law("architect", "The book saved and opened again on any day goes on the same", "f = random_fills(g); l = booked(f); b = told(l.fills, 1e7); k = g.randint(1, len(f) - 1); c = Record.restore(json.loads(json.dumps(told(l.fills[:k], 1e7).snapshot())))\nfor i, y in enumerate(l.fills[k:], k): c.apply(Event('t', 'strategy', y['trade_date'], 'Buy' if y['side'] == 'BUY' else 'Sell', f'k{i}', dict(ticker=y['ticker'], qty=y['qty'], price=y['price'], charges=y['charges']), 'FILL'))\nreturn c.snapshot(), b.snapshot()", n=12),
+    law("architect", "The book saved and opened again on any day goes on the same", "f = random_fills(g); l = booked(f); b = told(l.fills, 1e7); k = g.choice([i for i in range(1, len(f)) if f[i]['date'] != f[i - 1]['date']]); c = Record.restore(json.loads(json.dumps(told(l.fills[:k], 1e7).snapshot()))); return told(l.fills[k:], 1e7, first=k, b=c).snapshot(), b.snapshot()", n=12),
     law("security", "A sale of more than is held is refused, and the book is as before", "f = random_fills(g, 15); l = booked(f); t = g.choice(NAMES); q = l.held(t) + 1; a = [l.cash, l.held(t), len(l.fills)]; bad = refused(l.apply, dict(date='2026-03-02', ticker=t, bucket='LargeCap', side='SELL', qty=q, price=10.0, charges=0.0, cash_delta=10.0 * q), 'x'); return bad and [l.cash, l.held(t), len(l.fills)] == a", n=12),
     law("economist", "Rounding each fill or each session: the two cashes stay within a paisa a fill", "f = random_fills(g); a, b = booked(f, paise=True), booked(f, paise=False); return abs(a.cash - b.cash) <= 0.01 * len(f)", n=12),
     law("architect", "The book's table and its positions agree after every session", "l = SimLedger(1e7, True); ok = True\nfor d, r in __import__('itertools').groupby(random_fills(g), key=lambda y: y['date']):\n    for y in r: l.apply(y, 'x')\n    l.close_session(); b = l.book(); ok = ok and {t: [q, a] for t, q, a in zip(b.ticker, b.qty, b.avg_price)} == {t: [p.qty, round(p.avg, 4)] for t, p in l.positions().items()}\nreturn ok", n=12),
