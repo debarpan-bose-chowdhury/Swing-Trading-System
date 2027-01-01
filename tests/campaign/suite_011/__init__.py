@@ -11,4 +11,4 @@ Plan, 500 cases (the prefix names the module):
 - again (S11-AGN, 50): the Engine's whole day after one of the homes was put back or moved.
 """
 
-from tests.campaign.suite_011 import restore  # noqa: F401 - importing a module registers its cases
+from tests.campaign.suite_011 import older, restore  # noqa: F401 - importing a module registers its cases

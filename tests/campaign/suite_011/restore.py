@@ -68,8 +68,8 @@ few = lambda *a, n=2, **k: law(*a, n=n, **k)
 rows = []
 for how, name in LOST.items():
     rows += [
-        few("support", f"The record {name}: it is never taken for a new one", f"said = opens(g, {how!r}); return said != 'ok' or said", n=1) if how != "gone" else
-        few("support", "The record is gone while backups are there: a new empty one is not started in its place", "said = opens(g, 'gone'); return 'backups' in said or said", n=1),
+        few("support", f"The record {name}: it is never taken for a new one", f"said = opens(g, {how!r}); return said != 'ok'", n=1) if how != "gone" else
+        few("support", "The record is gone while backups are there: a new empty one is not started in its place", "said = opens(g, 'gone'); return ['backups' in said, said], [True, said]", n=1),
         few("chaos", f"The record {name} and last night's backup is put back: nothing was lost", f"return after(g, lambda w: (w.back, w.was), plain, {how!r})"),
         few("chaos", f"The record {name} and last night's backup is put back: the days after end at the broker's shares", f"return after(g, lambda w: (shares(w), ok(w)) == ((w.qty, w.qty), True) or (shares(w), ok(w), w.reports[-1].lines), plain, {how!r})"),
     ]
@@ -136,7 +136,7 @@ rows = [
 for how, name in HOWS.items():
     rows += [
         few("support", f"The record {name}: a write is refused and nothing new is started over the backups", f"h, ns, b = nights(g); spoil(h, {how!r}, g); return no(put, h, ns[0], 80) and no(put, h, ns[0], 81) and no(now, h)", n=2),
-        few("support", f"The record {name}: `verify` ends with 1, names the file and where the backups are", f"h, ns, b = nights(g); spoil(h, {how!r}, g); c, t = told(h, 'verify'); return (c == 1 and 'portfolio.sqlite' in t and 'backups' in t and 'Traceback' not in t) or (c, t)", n=1),
+        few("support", f"The record {name}: `verify` ends with 1, names the file and where the backups are", f"h, ns, b = nights(g); spoil(h, {how!r}, g); c, t = told(h, 'verify'); return (c == 1 and 'portfolio.sqlite' in t and 'backups' in t and 'Traceback' not in t, t), (True, t)", n=1),
         few("support", f"The record {name}: `status` names the file, without a traceback", f"h, ns, b = nights(g); spoil(h, {how!r}, g); c, t = told(h, 'status'); return (c == {0 if how == 'gone' else 1} and 'portfolio.sqlite' in t and 'Traceback' not in t) or (c, t)", n=1),
         few("chaos", f"The record {name}: the newest backup put back is the whole record again", f"h, ns, b = nights(g); spoil(h, {how!r}, g); back(h, len(ns) - 1); return [now(h), fine(h), told(h, 'verify')[0]], [b[-1], True, 0]", n=2),
     ]
