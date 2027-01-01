@@ -250,6 +250,28 @@ Two defects showed while the cases were being tried out. Both were fixed with su
 
 Left as it is: if the guessed ratio and the real one differ and shares were sold in between, the sync can still stop.
 
+## Suite 11 (run on Beast 2027-01-02: 500 cases, 478 passed, 22 failed cases, 9 defects)
+
+Angle: after something went wrong; a backup put back, files of an older version, the turn of the year and of the tax year, a full disk.
+
+| Case | What was wrong |
+|---|---|
+| S11-OLD-001, 003, 006, 009, 011, 013, 014, 016, 024 | A record an older version had kept through a split, an oversold sale, a move or a go-live failed `verify`. |
+| S11-AGN-029, 053, 090 | The record put back from before the Engine's evening: the Engine called the day finished, its orders stayed lost, and the next day's purchase went to the own part without a word. |
+| S11-RST-035 | A small purchase and a bonus not heard of yet, seen on one day: the new shares were counted twice. |
+| S11-RST-073 | The risk record's restore hint did not say to move the journal beside it away. |
+| S11-RST-049, 077 | A missing record did not name its newest backup. |
+| S11-FUL-057 | A risk backup that failed on a full disk left an empty file, then named as the newest backup. |
+| S11-FUL-045, 049 | A full disk during the portfolio's backup failed the sync instead of giving a line in its mail. |
+| S11-FUL-051, 053 | A full disk while the risk record was written was reported as "cannot rollback". |
+| S11-FUL-070 | A report page that could not be written was never written later. |
+
+After the fixes: 500 of 500. Four cases' own code was corrected with them: S11-AGN-029 and 090 now ask for the mail line that names the lost
+evening (after a restore the order itself can't be known), the S11-OLD kit leaves out the new layout number, and S11-RST-073 follows the new hint;
+its kit also waits for the killed program to end.
+
+Left as it is: if the guessed ratio and the real one differ and shares were sold in between, the sync can still stop (as in suite 10).
+
 ## Checks with no finding
 
 - All 11 locks: every package comes from PyPI, every file has a hash, and `uv lock --check` passes for each.
