@@ -90,3 +90,10 @@ def test_a_bonus_and_a_split_of_one_day_are_read_together():
     text = "Vedanta turns ex-split 1:5 and ex-bonus 1:1"
     assert judge(Claim("VEDL", "Vedanta Limited", DAY, 10.0), said(("Mint", text))).kind == "bonus"
     assert judge(Claim("VEDL", "Vedanta Limited", DAY, 3.0), said(("Mint", text))).kind is None  # neither one nor both
+
+
+def test_of_two_unconfirmed_facts_the_order_of_the_news_does_not_decide():
+    """The one that came first was the verdict (campaign suite 7)."""
+    said_ = [("Mint", "Zen Technologies demerger takes effect"), ("ET", "Zen Technologies stock split in the ratio 1:5")]
+    claim = Claim("ZENTEC", "Zen Technologies Limited", DAY, 5.0)
+    assert [judge(claim, said(*x)).kind for x in (said_, said_[::-1])] == ["demerger", "demerger"]

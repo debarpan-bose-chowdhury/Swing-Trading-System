@@ -202,6 +202,16 @@ Left as it is, Deba's choice of 1 January 2027: a futures contract can enter the
 Found beside the cases: several tuning runs at once could end in "used by another process", as the take-over file's removal was tried
 only once. All four copies of the lock now try for a second.
 
+## Suite 7 (run on Beast 2027-01-01: 500 cases, 497 passed, 3 defects)
+
+Angle: rules that must hold for any input, each tried on many random examples (a fixed seed each, 200 for most).
+
+| Case | What was wrong |
+|---|---|
+| S7-REC-040 | A dividend learned after a later split was paid on the split's shares: five times too much for a 1:5. A late demerger's value left the same way. |
+| S7-NEW-001 | Of two unconfirmed facts in the news, the one that came first was the verdict. |
+| S7-SET-009 | A setting a rounding hair off its step (3 x 0.1) was refused at its limit and taken between the limits. |
+
 ## Checks with no finding
 
 - All 11 locks: every package comes from PyPI, every file has a hash, and `uv lock --check` passes for each.

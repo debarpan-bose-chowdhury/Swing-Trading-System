@@ -236,3 +236,32 @@ def test_shares_sold_on_or_after_the_ex_date_earn_its_dividend():
     assert b.income == [(D2, "strategy", "A", 20.0)]  # the ten of D1; the five bought on the ex-date earn none
     b.apply(ev("Dividend", D3, ticker="A", perShare=1.0, source="STORE_ACTION"))
     assert b.income[-1] == (D3, "strategy", "A", 3.0)  # sold before this ex-date: nothing for them
+
+
+@pytest.mark.parametrize("sale", [None, D2, D3], ids=["kept", "sold before the split", "sold after the split"])
+@pytest.mark.parametrize("ratio", [5.0, 1.5, 0.1])
+def test_a_dividend_learned_after_a_later_split_pays_on_the_shares_of_its_day(ratio, sale):
+    """It paid on the split's shares: 1:5 paid five times the money (campaign suite 7)."""
+    first = [fill("Buy", "A", 101, 100.0, D1)]
+    split = ev("Split", D3, key="sp", ticker="A", ratio=ratio, source="STORE_ACTION")
+    dividend = ev("Dividend", D2, key="dv", ticker="A", perShare=2.0, source="STORE_ACTION")
+    if sale == D2:
+        first.append(fill("Sell", "A", 21, 100.0, D2))
+    later = [fill("Sell", "A", int(101 * ratio), 20.0, D3)] if sale == D3 else []
+    told = fold(Book("p", 100_000.0), [*first, dividend, split, *later])
+    late = fold(Book("p", 100_000.0), [*first, split, *later, dividend])
+    assert late.income == told.income == [(D2, "strategy", "A", 202.0)]
+    assert late.cash == told.cash
+    again = Book.restore(late.snapshot())
+    assert again.snapshot() == late.snapshot() and again.earning("A", "strategy", D2) == 101
+
+
+def test_a_demerger_learned_after_a_later_split_takes_out_the_value_of_its_day():
+    bought, split = fill("Buy", "A", 10, 100.0, D1), ev("Split", D3, key="sp", ticker="A", ratio=5.0, source="STORE_ACTION")
+    demerger = ev("Demerger", D2, key="dm", ticker="A", ratio=1.25, valuePerShare=20.0, source="STORE_ACTION")
+    told, late = (fold(Book("p", 100_000.0), [bought, *x]) for x in ([demerger, split], [split, demerger]))
+    assert told.flows == late.flows == [(D2, -200.0)]
+
+
+def test_a_book_without_splits_keeps_the_snapshot_it_had():
+    assert "splits" not in fold(Book("p", 100_000.0), [fill("Buy", "A", 10, 100.0, D1)]).snapshot()
