@@ -70,7 +70,7 @@ class VolumeCap:
             return None
         v = _num(session_volume)
         v = v if math.isfinite(v) else 0.0
-        return max(0, math.floor(self.pct[bucket] * v))
+        return max(0, math.floor(self.pct[bucket] * v + 1e-9))  # 29% of 100 is 29 shares, not 28.999...
 
 
 class CircuitLock:

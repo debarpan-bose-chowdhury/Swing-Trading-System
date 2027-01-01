@@ -348,7 +348,7 @@ def _banded(band: NoTradeBand, gap: float, now: int, want: int, target_weight: f
     if now == 0 or want == 0 or nav <= 0:
         return ""
     limit = max(band.relative * target_weight, band.absolute_pct, band.floor_pct)
-    if limit and abs(gap) / nav <= limit:
+    if limit and abs(gap) / nav <= limit + 1e-12:  # a change of exactly the band stays inside it
         return f"inside the no-trade band ({abs(gap) / nav:.2%} of the portfolio, band {limit:.2%})"
     return ""
 

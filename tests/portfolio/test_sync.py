@@ -293,6 +293,18 @@ def test_a_split_the_store_learns_a_day_late_settles_on_the_next_sync(env):
     assert [(lot.qty, lot.acquired) for lot in env.book().position("AAA").lots] == [(20, MON), (4, TUE)]
 
 
+@pytest.mark.parametrize("sold", [4, 10])
+def test_a_bonus_the_store_learns_after_a_sale_on_its_ex_date_is_booked_in_full(env, sold):
+    """The sold shares' bonus was lost, and with everything sold the action was never booked (campaign suite 8)."""
+    env.intent("AAA", "BUY", 10)
+    env.day(MON, FakeBroker(tradebook=[tb("AAA-EQ", "BUY", 10, 100.0, "1")], holdings=[hold("AAA-EQ", 10, 100.0)]))
+    env.day(TUE, FakeBroker(tradebook=[tb("AAA-EQ", "SELL", sold, 50.0, "2")], holdings=[hold("AAA-EQ", 10 - sold, 100.0)] if sold < 10 else []))
+    env.market.acts.append(split(TUE, 2.0, "Bonus"))
+    r = env.day(WED, FakeBroker(holdings=[hold("AAA-EQ", 20 - sold, 50.0)]))
+    assert r.status() == "ok" and not any(line.startswith(("AWAITING", "MISSED", "INFERRED")) for line in r.lines)
+    assert env.book().held("AAA") == 20 - sold and env.store.verify().ok
+
+
 def test_a_split_the_store_never_gets_is_inferred_then_replaced_by_the_stores_bonus(env):
     env.cfg["actionGraceDays"] = 1
     env.intent("AAA", "BUY", 10)

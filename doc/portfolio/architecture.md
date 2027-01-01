@@ -191,8 +191,8 @@ The live run's gate reads the newest sync run row: it waits until the sync for i
   the strategy part's and Angel One's is the whole account's, so your own part's trades are in the gap.
 - A missed buy with no price is held back unbooked (UNPRICED). A split or bonus the store never learns of is booked from
   Angel One's quantities after `actionGraceDays` (INFERRED_SPLIT); its fraction-of-a-share cash is not known and not booked.
-- An action the store learns late is booked on the lots held at the sync, so a dividend on shares sold in between is missed
-  (ADR 0009); an OTHER cash-flow row fixes it.
+- A split the store learns late leaves a sale made since its ex-date in the old shares' units (ADR 0009). A late dividend, bonus or
+  demerger counts the shares of the evening before its ex-date, sold or moved since or not.
 - Writing an event costs a read of the portfolio's keys (O(events)); fine at today's size of a few thousand events a year.
 - The shadow books cash per fill in paise, as the live record does.
 - Restoring a backup loses the fills since it; the next sync's holdings check books them as MISSED_BUY or MISSED_SELL.

@@ -23,6 +23,7 @@ from strategy_sdk import (
     run_session,
 )
 from strategy_sdk.core.checks import CODES, Checks
+from strategy_sdk.core.pipeline import _banded
 from strategy_sdk.core.trace import FIELDS, Trail
 
 from .helpers import DAYS, Holding, Market, Minimal, context, next_session, panel
@@ -137,6 +138,12 @@ def test_band_edge_counts_as_inside_and_full_sales_are_never_banded():
     assert run_session(edge, context(day=DAY, holdings=hold), None).orders == ()
     out = book(targets=(Target("AAA", "All", shares=0),), band=NoTradeBand(absolute_pct=0.5))
     assert [(o.side, o.qty) for o in run_session(out, context(day=DAY, holdings=hold), None).orders] == [("SELL", 100)]
+
+
+def test_a_change_of_exactly_the_bands_share_of_the_target_is_inside():
+    """A tenth of a 70% weight is 0.06999... in floats, and 7% of the portfolio was traded (campaign suite 8)."""
+    assert _banded(NoTradeBand(relative=0.1), 7000.0, 10, 20, 0.7, 100000.0)
+    assert not _banded(NoTradeBand(relative=0.1), 7000.1, 10, 20, 0.7, 100000.0)
 
 
 def test_weight_trims_round_down_like_buys():
