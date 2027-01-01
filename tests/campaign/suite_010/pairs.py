@@ -23,7 +23,7 @@ def buy(w): w.trade(T, "BUY", 20 * w.g.randint(1, 5))
 def own_buy(w): w.trade(T, "BUY", 20 * w.g.randint(1, 5), False)
 def sell(share):
     def act(w):
-        who = part(w); k = min(free(w), w.parts(T, who)); k = k if share == 1 else k // 2
+        who = part(w); k = min(free(w), w.parts(T, who)); k = int(k * share)
         if k: w.trade(T, "SELL", k, who == "strategy")
     return act
 def move(w):
