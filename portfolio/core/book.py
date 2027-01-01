@@ -314,8 +314,8 @@ class Book:
             p, n = self.position(t, part), sum(lot.qty for lot in old)
             untouched = p is not None and not since and not moves  # a sale leaves the average as it was
             avg = p.avg if untouched else sum(lot.qty * lot.price for lot in old) / n
-            starts = [*([p.opened] if p else []), *(self.sell_opened.get(pc.sell_key, "") for pc in gone if pc.part == part)]
-            opened = next((d for d in starts if d == "UNKNOWN" or "" < d < x), old[0].acquired)
+            starts = [*(self.sell_opened.get(pc.sell_key, "") for pc in gone if pc.part == part), *([p.opened] if p else [])]
+            opened = "UNKNOWN" if starts[:1] == ["UNKNOWN"] else min((d for d in starts if "" < d < x), default=old[0].acquired)
             small.parts[part].positions[t] = Position(n, avg, opened, p.entry_source if p else ENTRY_SOURCE[old[0].source], deque(old))
         flags = act(small)
         self._cash = cents(self._cash + small._cash)

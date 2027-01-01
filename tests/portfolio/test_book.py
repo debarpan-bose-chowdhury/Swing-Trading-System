@@ -315,5 +315,14 @@ def test_a_part_that_had_sold_out_gets_the_dividend_of_its_late_bonus_shares():
     assert sorted(late.income) == sorted(told.income) == [(D3, "own", "A", 16.0), (D3, "strategy", "A", 20.0)] and late.cash == told.cash
 
 
+def test_a_late_bonus_keeps_the_start_of_a_holding_sold_out_and_filled_again_by_a_move():
+    first = [fill("Buy", "A", 10, 100.0, D1), fill("Buy", "A", 8, 100.0, D2, "own", key="o")]
+    later = [fill("Sell", "A", 12, 90.0, D3), ev("Move", "2026-01-08", "own", key="m", ticker="A", qty=4, to="strategy", closeValue=1.0)]
+    bonus = ev("Bonus", D3, key="x", ticker="A", ratio=2.0, source="STORE_ACTION")
+    told, late = fold(Book("p", 10_000.0), [*first, bonus, *later]), fold(Book("p", 10_000.0), [*first, *later, bonus])
+    assert late.position("A").opened == told.position("A").opened == D1
+    assert late.positions() == told.positions() and late.positions("own") == told.positions("own")
+
+
 def test_a_book_without_splits_keeps_the_snapshot_it_had():
     assert "splits" not in fold(Book("p", 100_000.0), [fill("Buy", "A", 10, 100.0, D1)]).snapshot()
