@@ -128,6 +128,13 @@ def test_from_file_rereads_a_changed_file(tmp_path):
     assert sorted(universes.from_file(context(), p).members) == ["AAA", "CCC"]
 
 
+def test_from_file_names_a_file_that_is_not_utf8(tmp_path):
+    p = tmp_path / "u.csv"
+    p.write_bytes("symbol,group\nAAA,caf\xe9\n".encode("cp1252"))  # Excel's plain CSV
+    with pytest.raises(UniverseFileInvalid, match="u.csv: not UTF-8 text; in Excel use Save As"):
+        universes.from_file(context(), p)
+
+
 @pytest.mark.parametrize(
     "text, message",
     [

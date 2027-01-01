@@ -128,6 +128,9 @@ def test_the_symbol_map_reads_old_new_date_and_names_a_bad_line(tmp_path):
         good.write_text(text, encoding="utf-8")
         with pytest.raises(ValueError, match=why):
             read_symbol_map(good)
+    good.write_bytes("old,new,date,note\nA,B,2009-07-01,caf\xe9\n".encode("cp1252"))  # Excel's plain CSV
+    with pytest.raises(ValueError, match="map.csv: not UTF-8 text; in Excel use Save As"):
+        read_symbol_map(good)
 
 
 # ---------------------------------------------------------------------------------------------------- the store, end to end
