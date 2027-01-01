@@ -80,22 +80,32 @@ def through(*what):
         must(not buys or not {"sellsonly", "nolists", "fails"} & set(what), f"buys: {buys}")
         must(not {"band", "donottrade"} & set(what) or all(a["ticker"] != "ABC" for a in buys), "a blocked stock is bought")
         gone = set() if halted else ({"OLD"} if "t2t" in what and "nolists" not in what else set()) | ({"KEEP"} if "gsm" in what and "nolists" not in what else set()) | (set(held) if "sellall" in what and not failed else set())
-        must(sells == {t: held[t][0] for t in gone}, f"sells {sells}, asked for {sorted(gone)}")
+        if "noprice" in what and not ("sellall" in what and not failed): gone -= {"KEEP"}  # no close today: the risk manager never sells it (ADR 0015)
+        want = {t: held[t][0] for t in gone}
+        if "drawdown" in what and "withdraw" in what and not halted:  # what is left is worth more than the cap allows: the excess is sold, no more than one trim
+            left = sum((q - sells.get(t, 0)) * p for t, (q, p) in held.items()); most = s["exposure"]["finalCap"] * nav
+            kept_by_rule = sum(q * p for t, (q, p) in held.items() if t not in gone)
+            must(left <= most + 1 or any("CAP_NOT_REACHED" in x for x in s["warnings"]), f"left {left} above the cap {most}")
+            must(all(sells.get(t) == q for t, q in want.items()) and all(0 < q <= held[t][0] for t, q in sells.items()), f"sells {sells}, asked for {sorted(gone)}")
+            must(kept_by_rule <= most or left >= most - 260 or left == 0, f"sold down to {left}, the cap allows {most}")
+        else: must(sells == want, f"sells {sells}, asked for {sorted(gone)}")
         # the limits, by hand
         room = {a["ticker"]: a["notionalInr"] for a in buys}
         must(all(v <= 0.06 * nav + 1 for v in room.values()), f"more than 6% of {nav} in one stock: {room}")
-        must(sum(room.values()) <= cash + sum(held[t][0] * held[t][1] for t in gone) - 0.02 * nav + 1, f"buys {room} are more than the cash {cash}")
+        must(sum(room.values()) <= cash + sum(held[t][0] * held[t][1] for t in gone if not (t == "KEEP" and "noprice" in what)) - 0.02 * nav + 1, f"buys {room} are more than the cash {cash}")
         kept = sum(q * p for t, (q, p) in held.items() if t not in gone); cap = s["exposure"]["finalCap"]
         must(not buys or kept + sum(room.values()) <= cap * nav + 1, f"invested above the cap {cap}")
         must("drawdown" not in what or cap < 1, f"no cap after a fall of {1 - grew:.0%}")
-        must("oneorder" not in what or len(buys) <= 1, f"{len(buys)} buys, one order allowed")
+        spent = len(want) if "sellall" in what and not failed else 0  # the strategy's sells count, the risk manager's do not
+        must("oneorder" not in what or len(buys) <= max(0, 1 - spent), f"{len(buys)} buys, one order allowed")
         must("heat" not in what or sum(a["qty"] * (a["refPriceInr"] - a["stop"]) for a in buys) <= 0.01 * nav + 1, "the buys risk more than 1%")
         must("thin" not in what or room.get("ABC", 0) <= 0.005 * 2e4 * 260 + 1, f"ABC {room.get('ABC')} is more than half a percent of its daily trade")
-        must(failed or halted or {"sellsonly", "nolists", "withdraw", "heat"} & set(what) or bool(buys), f"nothing forbids a buy, and none was made: {s['verdicts']}")
+        must(failed or halted or {"sellsonly", "nolists", "withdraw", "heat"} & set(what) or {"oneorder", "sellall"} <= set(what) or bool(buys), f"nothing forbids a buy, and none was made: {s['verdicts']}")
         # what the owner reads
         sub, mail = rep.digest(NOW); page = text((w.risk / "reports" / f"report_{FRIDAY}.html").read_text(encoding="utf-8"))
         for t, side, q in acts: must(t in page and str(q) in page.replace(",", ""), f"{side} {q} {t} is not on the page")
         for t in gone - (set(held) if "sellall" in what else set()): must(t in mail, f"the sale of {t} is not in the mail")
+        must("noprice" not in what or "NO_ROW:KEEP" in mail, "the mail does not name the stock without a price")
         must(f"{nav:,.0f}" in mail, f"the value {nav:,.0f} is not in the mail: {mail[:300]}")
         must(not failed or rep.status() != "ok" and "FAIL" in (sub + mail).upper(), f"a failed strategy reads as {sub}")
         # the same night again adds nothing

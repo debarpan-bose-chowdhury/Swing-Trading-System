@@ -103,7 +103,7 @@ def now(h):
     with Store.open(h) as s: return [[str(d)[:10] for d in s.bars(None, None, None).date], s.mark("m")]
 ONE, TWO = [[D1], D1], [[D1, D2], D2]
 '''
-table("S10-TWO", 56, "market", "marketdata", STORE, [
+table("S10-TWO", 56, "marketdata", "marketdata", STORE, [
     law("architect", "A reader that comes during a write waits and then sees the whole write", "h = store(); w = writer(h, [[D2, 11.0]], inside=0); w.say(); r = reader(h); time.sleep(1); w.go(); return json.loads(r.say()), TWO", n=1),
     law("architect", "A reader whose patience ends during a write is told so, and the write lands", "h = store(); w = writer(h, [[D2, 11.0]], inside=0); w.say(); said = reader(h, wait=1).say(); w.go(); w.end(); return said.startswith('Busy') and now(h) == TWO or said", n=1),
     law("architect", "A write that comes while a reader is open waits for it and then lands", "h = store(); r = reader(h, hold=1); seen = json.loads(r.say()); r.say(); w = writer(h, [[D2, 11.0]]); time.sleep(1.5); r.go(); return (seen, w.end(), now(h)), (ONE, ['done'], TWO)", n=1),
