@@ -30,7 +30,7 @@ def lose(w, how):
     elif how == "typed":
         with closing(sqlite3.connect(f)) as c:
             for (n,) in c.execute("SELECT name FROM sqlite_master WHERE type='trigger'").fetchall(): c.execute(f"DROP TRIGGER {n}")
-            c.execute("UPDATE events SET payload = replace(payload, 'AAA', 'ZZZ') WHERE seq = 2"); c.commit()
+            c.execute("UPDATE events SET payload = replace(payload, 'AAA', 'ZZZ') WHERE seq = 1"); c.commit()
 def put_back(w, nights): shutil.copyfile(kept(w)[-1 - nights], w.env.home / FILE); w.env.store = SqliteStore.open(w.env.home); w.fast()
 def story(g, story, how="gone", nights=0, before=5, after=3):
     """Days of trading with the real backups, the loss one evening, the file of `nights` nights ago put back, and some more days."""
