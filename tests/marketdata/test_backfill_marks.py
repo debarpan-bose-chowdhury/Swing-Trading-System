@@ -84,16 +84,30 @@ def test_backfill_to_a_past_day_then_an_update_across_a_rename(tmp_path, cfg):
     assert len(dates(store, NEW)) == 10
 
 
-def test_day_rows_of_a_symbol_the_store_doesnt_hold_are_left_out(tmp_path, cfg):
+def _renamed_too_early(tmp_path, cfg, day):
+    """A store in which the old rule stored today's list, with its rename OLD -> NEW dated day, before the sessions from 2026-08-31 on,
+    and the update that follows: (store, the update's result)."""
     cfg["historyStart"] = "2026-08-24"
     now = ist("2026-09-04")
     store, market, src = setup(tmp_path, now, stocks=12)
     assert run_backfill(cfg, "2026-08-24", "2026-08-28", src, store, now=now, env={}).status == "ok"
-    with store.hold(), store.write("2026-08-28", next_run_id(store)) as w:  # what the old rule stored: today's list as of 08-28
-        w.add_links(pd.DataFrame({"old": [OLD], "new": [NEW], "date": ["2026-08-28"]}), "ISIN")
+    with store.hold(), store.write("2026-08-28", next_run_id(store)) as w:
+        w.add_links(pd.DataFrame({"old": [OLD], "new": [NEW], "date": [day]}), "ISIN")
         w.upsert_instruments(market.instruments("2026-09-04"))
     u = run_update(cfg, now, src, store, env={})
     assert u.sessions[0] == "2026-08-31" and not any(f.startswith("dailyBars") for f in u.failed)
+    return store, u
+
+
+def test_a_rename_stored_too_early_is_taken_back_and_no_bar_is_lost(tmp_path, cfg):
+    store, u = _renamed_too_early(tmp_path, cfg, "2026-08-28")  # the list of 08-31 still says OLD: NEW -> OLD, then OLD -> NEW on 09-01
+    assert store.issues(kinds=["bars_refused"]).empty
+    assert [d for d in dates(store, NEW) if d > "2026-08-28"] == u.sessions and not dates(store, OLD)
+    assert store.links().query("old == @OLD").date.tolist() == [RENAMED]
+
+
+def test_day_rows_of_a_symbol_the_store_doesnt_hold_are_left_out(tmp_path, cfg):
+    store, _ = _renamed_too_early(tmp_path, cfg, "2026-08-31")  # there and back on one day: neither name is the newer
     unknown = store.issues(kinds=["bars_refused"])
     assert len(unknown) and set(unknown.symbol) <= {OLD, NEW}
     assert len(set(store.bars(None, "2026-08-31", "2026-08-31").symbol)) >= 11
