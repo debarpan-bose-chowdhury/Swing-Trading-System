@@ -227,3 +227,12 @@ def test_a_late_split_or_bonus_leaves_lots_bought_on_or_after_its_ex_date():
     b = fold(Book("p", 100_000.0), [fill("Buy", "A", 10, 100.0, D1), fill("Buy", "A", 4, 50.0, D3),
                                     ev("Bonus", D2, key="bn", ticker="A", ratio=2.0, source="STORE_ACTION")])
     assert [(lot.qty, lot.acquired) for lot in b.position("A").lots] == [(10, D1), (10, D2), (4, D3)]  # bonus lot before the later buy
+
+
+def test_shares_sold_on_or_after_the_ex_date_earn_its_dividend():
+    """Held the evening before, so entitled: the record paid only the shares still held (campaign suite 6)."""
+    b = fold(Book("p", 100_000.0), [fill("Buy", "A", 10, 100.0, D1), fill("Buy", "A", 5, 100.0, D2), fill("Sell", "A", 12, 100.0, D2)])
+    b.apply(ev("Dividend", D2, ticker="A", perShare=2.0, source="STORE_ACTION"))
+    assert b.income == [(D2, "strategy", "A", 20.0)]  # the ten of D1; the five bought on the ex-date earn none
+    b.apply(ev("Dividend", D3, ticker="A", perShare=1.0, source="STORE_ACTION"))
+    assert b.income[-1] == (D3, "strategy", "A", 3.0)  # sold before this ex-date: nothing for them

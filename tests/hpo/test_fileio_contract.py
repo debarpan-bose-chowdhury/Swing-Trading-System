@@ -5,15 +5,15 @@ run against each. The write, JSON and lock cases
 run against all four, the reused-process-id
 rule among them (a live process that started after its lock or take-over guard was written is not its holder; the start-time
 probe, _started, is patched as _running is).
-App, marketdata and portfolio, not hpo.core: a lock or a take-over guard holding no process id and written before the machine last started
-is stale (a live process id is busy even so), and a live lock older than staleAfterHours is named with its age.
+A lock or a take-over guard holding no process id and written before the machine last started is stale (a live process id is busy
+even so); one that isn't UTF-8 reads as holding none. App, marketdata and portfolio, not hpo.core: a live lock older than
+staleAfterHours is named with its age.
 App-only, and tested on app.fileio alone: an old-format lock taken over is named by its text (marketdata logs only
 checked fields, tests/marketdata/test_lock.py), read_json names the file, and a write the destination still refuses reads
 "<path> is open in another program" (marketdata's read_json and refusal message are tested in tests/marketdata/test_files.py).
-The marketdata lock differs from app.fileio's on purpose in three small ways, each on the safe side and tested in
+The marketdata lock differs from app.fileio's on purpose in two small ways, each on the safe side and tested in
 tests/marketdata/test_lock.py: on POSIX an os.kill error other than ProcessLookupError or PermissionError counts the holder
-as alive (app counts it dead), so a lock that may be live is never taken over; a lock file that isn't UTF-8 reads as holding
-no process id (app raises UnicodeDecodeError); and a Busy prints staleAfterHours with :g (6.0 reads "6"; app prints "6.0").
+as alive (app counts it dead), so a lock that may be live is never taken over; and a Busy prints staleAfterHours with :g (6.0 reads "6"; app prints "6.0").
 This suite is the one environment that can import every copy."""
 
 import os
@@ -690,3 +690,36 @@ def test_portfolio_located_names_what_is_there_or_refuses(tmp_path):
     assert portfolio_files.located(tmp_path / "Sub" / "a.json") == (tmp_path / "Sub" / "a.json").resolve()
     with pytest.raises(FileNotFoundError, match="no such file"):
         portfolio_files.located(tmp_path / "Sub" / "b.json")
+
+
+@pytest.mark.parametrize("impl", LOCKS)
+def test_bytes_that_are_no_text_hold_no_process_id(impl, tmp_path):
+    """A lock spoiled by a power cut crashed three of the copies with UnicodeDecodeError (campaign suite 6)."""
+    path, guard, spoiled = tmp_path / ".lock", tmp_path / ".lock.takeover", bytes([255, 254, 0, 200])
+    path.write_bytes(spoiled)
+    with pytest.raises(impl.Busy, match="holds no process id"), impl.locks.exclusive_lock(path):
+        pass
+    guard.write_bytes(spoiled)
+    for p in (path, guard):
+        os.utime(p, (1e9, 1e9))  # 2001: before the machine started
+    with impl.locks.exclusive_lock(path):
+        assert path.read_text(encoding="utf-8") == str(os.getpid())
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("impl", LOCKS)
+def test_a_file_another_run_is_reading_is_removed_a_moment_later(impl, tmp_path, monkeypatch):
+    """Windows refuses to remove a file another process has open: the take-over then ended in a bare PermissionError."""
+    path, real, refused = tmp_path / ".lock", Path.unlink, []
+
+    def busy(self, missing_ok=False):
+        if self.name == ".lock.takeover" and len(refused) < 3:
+            refused.append(self)
+            raise PermissionError(13, "used by another process")
+        real(self, missing_ok=missing_ok)
+
+    path.write_text(str(dead_pid()), encoding="utf-8")
+    monkeypatch.setattr(Path, "unlink", busy)
+    with impl.locks.exclusive_lock(path):
+        assert path.read_text(encoding="utf-8") == str(os.getpid())
+    assert len(refused) == 3 and list(tmp_path.iterdir()) == []

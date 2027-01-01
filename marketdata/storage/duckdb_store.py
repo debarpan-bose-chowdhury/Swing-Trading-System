@@ -44,7 +44,7 @@ import numpy as np
 import pandas as pd
 
 from marketdata.core.calendar import IST, STATUSES
-from marketdata.core.links import ISIN_SOURCE, combine, resolve
+from marketdata.core.links import ISIN_SOURCE, combine, resolve, taken_back
 from marketdata.core.models import BAR_COLS, CAP_COLS, KINDS, SURV_COLS, TRI_COLS, Action, Instrument, check_iso, check_kind, day_before, need_columns
 from marketdata.core.names import kept_links
 from marketdata.core.universe import FUND_ISIN
@@ -195,7 +195,7 @@ class _Ids:
     then the latest."""
 
     def __init__(self, rows: dict[int, dict], links: pd.DataFrame):
-        chains = combine(kept_links(links))
+        chains = combine(taken_back(kept_links(links)))
         self.newest = resolve(chains)
         self.next = dict(zip(chains.old, chains.new, strict=True))
         self.since = dict(zip(chains.old, chains.date, strict=True))  # old symbol -> the day it moved

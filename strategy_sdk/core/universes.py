@@ -10,6 +10,7 @@ has never heard of is refused by name (a typo would otherwise drop the stock wit
 from __future__ import annotations
 
 import csv
+import io
 import math
 import os
 import re
@@ -77,7 +78,11 @@ def from_file(ctx: SessionContext, path: str | os.PathLike) -> Universe:
 def _read(path: str, mtime_ns: int, size: int) -> tuple[tuple[_Spell, ...], bool]:
     """The file's spells and whether it has dates; cached per path, change time and size (a backtest reads it once per day)."""
     name = Path(path).name
-    with open(path, newline="", encoding="utf-8-sig") as f:
+    try:
+        text = Path(path).read_bytes().decode("utf-8-sig")
+    except UnicodeDecodeError:  # Excel's plain "CSV (Comma delimited)" writes the Windows code page
+        raise UniverseFileInvalid(f"{name}: not UTF-8 text; in Excel use Save As > CSV UTF-8 (Comma delimited)") from None
+    with io.StringIO(text, newline="") as f:
         reader = csv.reader(f)
         header = [h.strip().lower() for h in next(reader, [])]
         while header and not header[-1]:

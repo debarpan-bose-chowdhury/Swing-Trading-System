@@ -29,6 +29,9 @@ READ = {kind: re.compile(words, re.I) for kind, words in WORDS.items()}
 COMMON = {"the", "india", "indian", "bank", "state", "national", "new", "great", "united", "general", "first", "global", "bharat", "hindustan", "shree",
           "shri", "sri", "tata", "reliance", "adani", "bajaj", "aditya", "jsw", "godrej", "mahindra", "motilal", "life", "power", "punjab", "union", "central",
           "gujarat", "kerala", "karnataka", "tamil", "south", "oil", "steel", "infra", "max", "star", "sun", "asian", "apollo"}  # fmt: skip
+RATIO = re.compile(r"\b(\d{1,3}) ?(?::|-?for-?) ?(\d{1,3})\b")
+# A time of day: "10:30 am", "3:30 IST", "09:15".
+CLOCK = re.compile(r"\b\d{1,2}:\d{2} ?(?:[ap]\.?m\b\.?|ist\b|hrs\b|hours\b|o'clock\b)|\b0\d:\d{2}\b|\b\d{1,2}:0\d\b", re.I)
 SUFFIX = re.compile(r"\b(?:limited|ltd|corporation|corp|company|co|inc|the)\b\.?", re.I)
 
 
@@ -39,15 +42,23 @@ def window(claim: Claim) -> tuple[date, date]:
 
 
 def search_name(claim: Claim) -> str:
-    """The first two words of the company's name (its symbol when it has none): what papers call it."""
-    return " ".join(SUFFIX.sub(" ", claim.name or "").replace("&", " ").split()[:2]) or claim.symbol
+    """The first two words of the company's name, with an "&" between them (its symbol when it has none): what papers call it."""
+    words = SUFFIX.sub(" ", claim.name or "").replace("&", " & ").split()
+    return " ".join(words[: 3 if words[1:2] == ["&"] else 2]).strip("& ") or claim.symbol
+
+
+def _pattern(name: str) -> str:
+    """name as papers may write it: "&" or "and", with or without the point of "Dr.", either apostrophe."""
+    words = [re.escape(w.rstrip(".")) + r"\.?" if w.endswith(".") else re.escape(w) for w in name.split()]
+    return r"\s+".join(words).replace("'", "['\u2019]").replace(r"\s+\&\s+", r"(?:\s*&\s*|\s+and\s+)")
 
 
 def names_company(text: str, claim: Claim) -> bool:
     """Whether text names the company: its symbol, or its name's first two words (the first alone when it is no common word)."""
-    words = search_name(claim).split()
-    wanted = [claim.symbol, " ".join(words)] + ([words[0]] if len(words[0]) > 2 and words[0].lower() not in COMMON else [])
-    return any(re.search(rf"(?<!\w){re.escape(w)}(?!\w)", text, re.I) for w in wanted)
+    name = search_name(claim)
+    first = name.split()[0].rstrip(".")
+    wanted = [re.escape(claim.symbol), _pattern(name)] + ([re.escape(first)] if len(first) > 2 and first.lower() not in COMMON else [])
+    return any(re.search(rf"(?<!\w){w}(?!\w)", text, re.I) for w in wanted)
 
 
 def ratio_in(text: str, kind: str) -> float | None:
@@ -55,12 +66,21 @@ def ratio_in(text: str, kind: str) -> float | None:
     if kind == "split" and (m := re.search(r"from (?:rs\.?|re\.?|₹|inr)? ?(\d+)\S* .{0,40}?to (?:rs\.?|re\.?|₹|inr)? ?(\d+)", text, re.I)):
         a, b = float(m.group(1)), float(m.group(2))
         return a / b if a and b else None
-    if not (m := re.search(r"\b(\d{1,3}) ?(?::|-?for-?) ?(\d{1,3})\b", text)):
+    if not (m := RATIO.search(CLOCK.sub(" ", text))):
         return None
     a, b = float(m.group(1)), float(m.group(2))
     if not a or not b:
         return None
     return (a + b) / b if kind == "bonus" else max(a, b) / min(a, b)
+
+
+def _both(text: str, move: float) -> bool:
+    """Whether text tells a bonus and a split of one day whose ratios together make the move."""
+    told = [(m.start(), float(m[1]), float(m[2])) for m in RATIO.finditer(CLOCK.sub(" ", text)) if int(m[1]) and int(m[2])]
+    if len(told) != 2:
+        return False
+    first, second = (told if READ["bonus"].search(text).start() < READ["split"].search(text).start() else told[::-1])
+    return abs((first[1] + first[2]) / first[2] * max(second[1:]) / min(second[1:]) / move - 1) <= RATIO_TOLERANCE
 
 
 def reads_as(item: Item, claim: Claim) -> str | None:
@@ -69,6 +89,8 @@ def reads_as(item: Item, claim: Claim) -> str | None:
         if not READ[kind].search(item.text):
             continue
         said = ratio_in(item.text, kind) if kind != "demerger" else None
+        if kind == "bonus" and said and READ["split"].search(item.text) and _both(item.text, claim.k):
+            return kind
         move = claim.k if claim.k > 1 or kind == "bonus" else 1 / claim.k  # a consolidation is told the same way round
         return kind if said is None or abs(said / move - 1) <= RATIO_TOLERANCE else None
     kind = "crash" if claim.k > 1 else "rally"

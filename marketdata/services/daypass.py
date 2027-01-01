@@ -125,7 +125,7 @@ def day_pass(run: Run, days: Sequence[str], router: Router, *, wrapped: Sequence
     skipped, rolled, outage = set(), [], []
     last, last_rows, newest, seen, before, before_day, refused = None, None, None, None, None, None, set()
     progress = Progress("dailyBars", len(days))
-    for day in days:
+    for day, following in zip(days, [*days[1:], None], strict=True):
         progress.tick(day)
         p = shift(run.calendar, day, 1)
         alive: set[str] = set()
@@ -169,7 +169,9 @@ def day_pass(run: Run, days: Sequence[str], router: Router, *, wrapped: Sequence
             w.refuse_crossed_links(set(keep.symbol) | {i.symbol for i in stocks}, day, told)  # a rename's new symbol another company held before it
             if listed is not None:
                 run.log_rejections(w, listed.rejections)
-                if listed.data and set(listed.data) != seen:  # the list rarely changes from one day to the next
+                # The list rarely changes from one day to the next. A span's last day is stored all the same: when later sessions are
+                # held already, it dates a rename between the two on the day after it.
+                if listed.data and (set(listed.data) != seen or following is None or following != next_session(run.calendar, day)):
                     _, refused = store_instruments(run, w, list(listed.data), day, before)
                     seen = set(listed.data)
                     equity = run.store.instruments("equity")

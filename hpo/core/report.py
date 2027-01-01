@@ -263,13 +263,18 @@ pre.cmd{background:var(--panel);border-radius:6px;padding:.5rem .7rem;font-size:
 figure{margin:0}figcaption{font-size:.88rem;color:var(--muted)}
 .pos{color:var(--good)}.neg{color:var(--bad)}
 """
-_ADDRESS = re.compile(r"[a-z][a-z0-9+.\-]*://\S*", re.IGNORECASE)
+_ADDRESS = re.compile(r"(?<![a-z0-9+.\-])[a-z0-9+.\-]+://\S*", re.IGNORECASE)  # from a word's start only: a long word is read once
+_ERROR_CHARS = 500  # an error's text on the page; the JSON keeps all of it
 _ADDRESS_GAP = "(address left out)"
 _LEFT, _RIGHT, _TOP, _BOTTOM = 64, 14, 10, 28
 
 
 def _esc(x) -> str:
     return html.escape("" if x is None else str(x), quote=True)
+
+
+def _short(text: str) -> str:
+    return text if len(text) <= _ERROR_CHARS else f"{text[:_ERROR_CHARS]} ... (the JSON report has all {len(text):,} characters)"
 
 
 def _without_addresses(x):
@@ -478,7 +483,7 @@ def _tries(rep: dict) -> str:
                 f'<span class="{css}">{_esc(status)}</span>' if css else _esc(status),
                 _esc(_num(t["value"])) if t["status"] == "ok" else "",
                 _esc(settings),
-                _esc(t["error"] or ""),
+                _esc(_short(t["error"] or "")),
             ]
         )
     return "<h2>Tries</h2>" + _table(["Try", "Batch", "Kind", "Status", "Goal value", "Settings", "Error"], rows, {2, 3, 5, 6})

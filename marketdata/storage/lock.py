@@ -167,8 +167,8 @@ def _release(path: Path) -> None:
     with _GUARD:
         _HELD.discard(path.resolve())
         if _holder(path) == os.getpid():  # never a lock another run took over
-            with suppress(FileNotFoundError, PermissionError):
-                path.unlink()
+            with suppress(PermissionError):
+                _remove(path)
 
 
 def _acquire(path: Path, key: Path, stale_after_hours: float | None, alive: Callable[[int], bool] | None) -> None:
@@ -220,8 +220,21 @@ def _take_over(path: Path, text: str, alive: Callable[[int], bool] | None) -> No
     except PermissionError as error:
         raise Busy(f"{path} can't be removed ({error}); another run may be holding it") from None
     finally:
-        guard.unlink(missing_ok=True)
+        with suppress(PermissionError):
+            _remove(guard)
     _log.warning("took over stale lock %s of process %s", path, _holder_named(text))
+
+
+def _remove(path: Path) -> None:
+    """Remove path, if it is there. Windows refuses while another run reads it, so it is tried for a second (PermissionError then)."""
+    for left in range(50, -1, -1):
+        try:
+            path.unlink(missing_ok=True)
+            return
+        except PermissionError:
+            if not left:
+                raise
+            time.sleep(0.02)
 
 
 def _clear_guard(path: Path, guard: Path, alive: Callable[[int], bool] | None) -> None:
@@ -243,7 +256,10 @@ def _clear_guard(path: Path, guard: Path, alive: Callable[[int], bool] | None) -
     # this process takes over only under _GUARD: a guard with its id is not its own
     elif holder != os.getpid() and _live(holder, alive) and not _reused(holder, guard):
         raise Busy(f"{path} is being taken over by process {holder}")
-    guard.unlink(missing_ok=True)
+    try:
+        _remove(guard)
+    except PermissionError as error:
+        raise Busy(f"{guard} can't be removed ({error}); another run may be taking {path} over") from None
     _log.warning("removed take-over guard %s of process %s", guard, _holder_named(text))
 
 

@@ -209,6 +209,18 @@ def test_store_dividend_applied_once(env):
     assert env.book().cash == round(cash + 20.0, 2)
 
 
+def test_a_dividend_of_shares_sold_since_the_ex_date_is_booked(env):
+    env.intent("AAA", "BUY", 10)
+    env.day(MON, FakeBroker(tradebook=[tb("AAA-EQ", "BUY", 10, 100.0, "1")], holdings=[hold("AAA-EQ", 10, 100.0)]))
+    env.intent("AAA", "SELL", 10)
+    env.day(TUE, FakeBroker(tradebook=[tb("AAA-EQ", "SELL", 10, 100.0, "2")]))
+    assert env.book().held("AAA") == 0
+    cash = env.book().cash
+    env.market.acts.append(Event("live", "strategy", TUE, "Dividend", f"ACT-AAA-{TUE}-dividend", {"ticker": "AAA", "perShare": 2.0}, "STORE_ACTION"))
+    env.day(WED, FakeBroker())
+    assert env.book().cash == round(cash + 20.0, 2)
+
+
 def split(day: str, ratio: float = 2.0, kind: str = "Split") -> Event:
     return Event("live", "strategy", day, kind, f"ACT-AAA-{day}-{kind.lower()}", {"ticker": "AAA", "ratio": ratio}, "STORE_ACTION")
 

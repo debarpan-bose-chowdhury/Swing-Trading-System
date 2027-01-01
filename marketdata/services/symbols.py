@@ -33,13 +33,18 @@ def read_symbol_map(path: Path) -> pd.DataFrame:
     """old, new, date (ISO) from a CSV whose header names old, new and date (any case; other columns, such as a note, are ignored).
     ValueError names the file and the row (its line in the file) that lacks one of them, names one symbol twice or has a date that
     isn't ISO."""
-    reader = csv.DictReader(io.StringIO(Path(path).read_text(encoding="utf-8-sig")))
+    try:
+        text = Path(path).read_text(encoding="utf-8-sig")
+    except UnicodeDecodeError:  # Excel's plain "CSV (Comma delimited)" writes the Windows code page
+        raise ValueError(f"{path}: not UTF-8 text; in Excel use Save As > CSV UTF-8 (Comma delimited)") from None
+    reader = csv.DictReader(io.StringIO(text))
     names = {(c or "").strip().lower(): c for c in reader.fieldnames or []}
     missing = [c for c in MAP_COLS if c not in names]
     if missing:
         raise ValueError(f"{path}: header: lacks {', '.join(missing)} (a symbol map needs old,new,date)")
     rows = []
-    for line, row in enumerate(reader, 2):
+    for row in reader:
+        line = reader.line_num  # it skips empty lines, so counting rows would name another line
         old, new, day = ((row.get(names[c]) or "").strip() for c in MAP_COLS)
         if not (old or new or day):
             continue

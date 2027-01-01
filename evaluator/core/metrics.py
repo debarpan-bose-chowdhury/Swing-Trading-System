@@ -93,7 +93,7 @@ def tv_ratios(nav: pd.Series) -> dict:
     ex = month_end.pct_change().dropna() - TV_RF_ANNUAL / 12
     if len(ex) < 2:
         return {"sharpeTV": None, "sortinoTV": None}
-    sd = ex.std(ddof=1)
+    sd = stats.spread(ex)
     down = math.sqrt(float((np.minimum(ex, 0) ** 2).mean()))
     return {"sharpeTV": num(ex.mean() / sd) if sd else None, "sortinoTV": num(ex.mean() / down) if down else None}
 
@@ -130,7 +130,7 @@ def _bench_stats(curve: pd.Series, bench: pd.Series | None, rf: float, days: int
     cs, cb = cagr(j.s, days), cagr(j.b, days)
     v = stats.versus(r, b, rf, days)
     active = r - b
-    te = active.std(ddof=1) * math.sqrt(days) if len(active) > 1 else None
+    te = stats.spread(active) * math.sqrt(days) if len(active) > 1 else None
     return {
         "excessCagr": num(cs - cb) if cs is not None and cb is not None else None,
         "beta": v.get("beta"), "alpha": v.get("alphaAnnual"),

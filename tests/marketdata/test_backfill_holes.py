@@ -35,6 +35,14 @@ def stock_days(store):
     return sorted(set(b.date[~b.symbol.isin(INDICES)]))
 
 
+def test_a_rename_between_a_later_fill_and_an_earlier_one_has_its_own_day(tmp_path, cfg):
+    """The later span starts on the rename's day, so no pass sees both names: the link was dated the day after the early span's first."""
+    store, _, src = setup(tmp_path)
+    for start in (RENAMED, "2026-08-25"):
+        assert run_backfill(cfg, start, "2026-09-04", src, store, now=ist(LAST), env={}).status == "ok"
+    assert store.links()[["old", "new", "date"]].values.tolist() == [[OLD, NEW, RENAMED]]
+
+
 def test_backfill_from_an_earlier_start_fills_the_earlier_span(tmp_path, cfg):
     store, market, src = setup(tmp_path)
     first = run_backfill(cfg, "2026-09-07", "2026-09-11", src, store, now=ist(LAST), env={})
