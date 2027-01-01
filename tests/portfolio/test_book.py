@@ -200,6 +200,15 @@ def test_reverse_that_strands_a_later_sale_refused_and_book_unchanged():
     assert b.snapshot() == before
 
 
+def test_a_sale_already_short_of_shares_does_not_stop_another_entry_from_being_reversed():
+    b = fold(Book("p", 0.0, keep_log=True), [fill("Buy", "A", 10, 10.0, key="b1"), fill("Sell", "A", 11, 11.0, D2, key="s1"),
+                                             fill("Buy", "B", 5, 10.0, D2, key="b2")])
+    b.apply(ev("Reverse", D3, key="r", keys=["b2"], reason="x"))
+    assert b.position("B") is None and len(b.oversold) == 1
+    with pytest.raises(ValueError, match="leaves a later sale without shares"):  # the sale would be short by more
+        b.apply(ev("Reverse", D3, key="r2", keys=["b1"], reason="x"))
+
+
 def test_reverse_after_restore_rebuilds_from_the_snapshot():
     b = fold(Book("p", 0.0, keep_log=True), [fill("Buy", "A", 10, 10.0, key="b1")])
     again = Book.restore(b.snapshot(), keep_log=True)

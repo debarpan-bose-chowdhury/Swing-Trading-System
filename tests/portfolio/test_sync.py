@@ -320,6 +320,25 @@ def test_a_split_the_store_never_gets_is_inferred_then_replaced_by_the_stores_bo
     assert env.store.verify().ok
 
 
+@pytest.mark.parametrize("sold_since", [False, True])
+def test_bonus_shares_credited_after_a_sale_and_before_the_store_knew_are_not_bought_twice(env, sold_since):
+    env.intent("AAA", "BUY", 10)
+    env.day(MON, FakeBroker(tradebook=[tb("AAA-EQ", "BUY", 10, 100.0, "1")], holdings=[hold("AAA-EQ", 10, 100.0)]))
+    env.intent("AAA", "SELL", 5, TUE)
+    env.day(TUE, FakeBroker(tradebook=[tb("AAA-EQ", "SELL", 5, 50.0, "2")], holdings=[hold("AAA-EQ", 15, 50.0)]))  # 1:1 bonus, ex-date TUE
+    assert env.book().held("AAA", "own") == 10  # taken for a missed buy
+    left = 15
+    if sold_since:  # part of the guess is gone: it stays, and the count is still Angel One's
+        left = 11
+        env.day(WED, FakeBroker(tradebook=[tb("AAA-EQ", "SELL", 4, 50.0, "3")], holdings=[hold("AAA-EQ", left, 50.0)]))
+    env.market.acts.append(split(TUE, 2.0, "Bonus"))
+    for day in ("2026-09-24", "2026-09-25"):
+        assert env.day(day, FakeBroker(holdings=[hold("AAA-EQ", left, 50.0)])).status() == "ok"
+    b = env.book()
+    assert b.held("AAA") + b.held("AAA", "own") == left and env.store.verify().ok
+    assert sold_since or b.held("AAA") == 15
+
+
 def test_changed_cash_flow_row_refused(env):
     env.day(MON, FakeBroker())
     Path(env.cfg["cashFlowsFile"]).write_text("date,type,amount_inr,note\n2026-09-01,OPENING,350000,start\n", encoding="utf-8")
