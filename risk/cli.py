@@ -40,7 +40,7 @@ from risk.home import (
     resolve_home,
     split_entries,
 )
-from risk.store.sqlite import BACKUPS, FILE, REPO, AcceptedVersion, RiskStore
+from risk.store.sqlite import FILE, REPO, AcceptedVersion, RiskStore
 
 PROMPT = "Type yes to accept: "
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -134,10 +134,10 @@ def cmd_accept(args: argparse.Namespace, home: Path, now: datetime) -> int:
 
 def _restore_hint(home: Path) -> list[str]:
     """How to restore the record from its newest backup, when there is one."""
-    copies = sorted((home / BACKUPS).glob("risk_*.sqlite"))
-    if not copies:
+    copy = RiskStore.newest_backup(home)
+    if copy is None:
         return []
-    return [f"to restore the newest backup ({copies[-1].name}), with no run going: copy {copies[-1]} over {home / FILE},"
+    return [f"to restore the newest backup ({copy.name}), with no run going: move {FILE}-journal away when it is there, copy {copy} over {home / FILE},"
             " then run python -m risk verify (reviews recorded after that copy are lost; the signal files keep them)"]
 
 
@@ -185,7 +185,8 @@ def cmd_status(args: argparse.Namespace, home: Path, now: datetime) -> int:
 
 def cmd_verify(args: argparse.Namespace, home: Path, now: datetime) -> int:
     if not RiskStore.exists(home):
-        raise Refused(f"no risk record in {home}: nothing accepted yet, run python -m risk accept")
+        hint = _restore_hint(home)
+        raise Refused("\n".join([f"no risk record in {home}" + ("" if hint else ": nothing accepted yet, run python -m risk accept"), *hint]))
     try:
         problems, last = _problems(home), _accepted(home)
     except Refused as e:  # the file does not open: the copy to put back is what helps

@@ -37,7 +37,7 @@ that portfolio's day written), so a rerun of the day reverses the record's earli
 started from (strategy_sdk.store). The day is done when signals/finished_<asOf>.json names the live signal file (its SHA-256):
 it is written last, after every portfolio, the digest and the HTML page. A run stopped before it (killed, or the machine off) leaves
 the day unfinished, and the next run of the day keeps the portfolios already written and does the rest (shadow, paper entries,
-housekeeping, the page); --force reruns all of it.
+housekeeping, the page); --force reruns all of it. So does a record without the day's NAV row (put back from a backup made before the run).
 
 No strategy's code runs in this process (app.adapters.session): one that hangs, crashes or ends its process is a failed check of that
 strategy, and the run goes on. The command runs all this in a second process and waits for it (app.services.guard), so a run that dies
@@ -566,8 +566,14 @@ def _run(cfg: dict, now: datetime, log: logging.Logger, report: Report, args, md
     signals = risk_dir(cfg) / "signals"
     live_file = signals / f"signals_{asof}.json"
     old = None if args.force else written(live_file)
+    if old is not None and not recorded(asof):  # the record was put back from a backup made before the run: its orders and NAV row are gone
+        log.warning("the portfolio record does not hold the run of %s; running it again", asof)
+        report.lines.append(f"The portfolio record does not hold this day's run of {asof} (was it put back from a backup?): the day is run again")
+        old = None
     if old is not None and (read_json_or_none(signals / f"finished_{asof}.json") or {}).get("liveSha256") == sha256_of(live_file):
         log.info("the run of %s finished; no new bar", asof)
+        if not (risk_dir(cfg) / "reports" / f"report_{asof}.html").exists():  # it could not be written then (a full disk)
+            report_line(cfg, asof, report, log)
         report.quiet = True
         return
     report.block["account"] = {"version": accepted.version_no, "sha256": accepted.sha256}
@@ -583,6 +589,14 @@ def _run(cfg: dict, now: datetime, log: logging.Logger, report: Report, args, md
         if not final_attempt(cfg, now, asof_d):
             raise
         report.error = f"no signals for {asof}: {g}"
+
+
+def recorded(asof: str) -> bool:
+    """Whether the live portfolio's record holds the run of asof (each run writes the day's NAV row)."""
+    if not record.has_record():
+        return False
+    with record.open_record() as live:
+        return asof in live.book().valuations
 
 
 def sha256_of(path: Path) -> str:

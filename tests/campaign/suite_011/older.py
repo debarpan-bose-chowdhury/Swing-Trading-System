@@ -15,7 +15,7 @@ from portfolio import cli
 def by_old(h, parts, lacks, first=0):
     """These nights written by a version whose snapshots have no `lacks`."""
     real = Book.snapshot
-    Book.snapshot = lambda b: {k: v for k, v in real(b).items() if k not in lacks}
+    Book.snapshot = lambda b: {k: v for k, v in real(b).items() if k not in lacks and k != "layout"}
     try: return write(h, parts, first)
     finally: Book.snapshot = real
 def told(h, *words):

@@ -16,6 +16,7 @@ from risk.errors import Refused
 from risk.home import Accepted, NotAccepted, current_files, files_hash, require_accepted, resolve_home
 from risk.store import sqlite as sqlite_store
 from risk.store.sqlite import FILE, RiskStore
+from tests.full_disk import full_disk
 from tests.risk.homes import VALUES, edit_account, make_home, simple_values
 
 NOW = datetime(2026, 12, 22, 9, 30, tzinfo=UTC)
@@ -579,3 +580,60 @@ def test_backups_keep_thirty_days_and_always_the_newest(tmp_path):
 def test_a_review_with_nan_is_refused_as_no_json(tmp_path):
     with RiskStore.open(tmp_path, readonly=False) as store, pytest.raises(ValueError, match="not valid JSON"):
         store.record_review("live", "2026-12-29", "r1", '{"nav": NaN}')
+
+
+def test_a_backup_that_cannot_be_written_leaves_the_old_copies_and_no_empty_file(tmp_path, monkeypatch):
+    """S11-FUL: on a full disk an empty copy was left, and was then the newest backup verify named."""
+    home = make_home(tmp_path)
+    accept_current(home)
+    with RiskStore.open(home, readonly=False) as store:
+        good = store.backup("2026-12-21")
+        full_disk(monkeypatch, sqlite_store)
+        with pytest.raises(sqlite3.Error, match="full"):
+            store.backup("2026-12-22")
+    assert [p.name for p in (home / "backups").iterdir()] == [good.name]
+
+
+def test_an_empty_copy_is_never_the_newest_backup(tmp_path):
+    (tmp_path / "backups").mkdir()
+    (tmp_path / "backups" / "risk_2026-12-22.sqlite").write_bytes(b"")
+    assert RiskStore.newest_backup(tmp_path) is None
+    (tmp_path / "backups" / "risk_2026-12-21.sqlite").write_bytes(b"x")
+    assert RiskStore.newest_backup(tmp_path).name == "risk_2026-12-21.sqlite"
+
+
+def test_a_missing_record_beside_backups_names_the_newest(tmp_path):
+    home = make_home(tmp_path)
+    accept_current(home)
+    with RiskStore.open(home, readonly=False) as store:
+        copy = store.backup("2026-12-22")
+    (home / FILE).unlink()
+    with pytest.raises(Refused, match="no risk record at .*put back the newest") as err:
+        RiskStore.open(home)
+    assert copy.name in str(err.value)
+
+
+def test_a_write_that_finds_the_disk_full_keeps_sqlites_own_error(tmp_path):
+    """S11-FUL-057: sqlite had already rolled back, and the second ROLLBACK's error hid "disk is full"."""
+    home = make_home(tmp_path)
+    accept_current(home)
+    with RiskStore.open(home, readonly=False) as store:
+        pages = store._con.execute("PRAGMA page_count").fetchone()[0]
+        store._con.execute(f"PRAGMA max_page_count={pages}")
+        with pytest.raises(sqlite3.OperationalError, match="full"):
+            store.record_review("live", "2026-12-22", "r1", json.dumps({"pad": "x" * 200_000}))
+        assert store.verify() == []
+
+
+def test_verify_says_when_sqlite_finds_the_file_damaged(tmp_path):
+    """S11-RST: a journal left beside a file copied over the record damaged an index while every row still hashed."""
+    home = make_home(tmp_path)
+    accept_current(home)
+    con = sqlite3.connect(home / FILE)
+    name, sql = con.execute("SELECT name, sql FROM sqlite_master WHERE type='table' AND name='reviews'").fetchone()
+    con.execute("PRAGMA writable_schema=ON")
+    con.execute("UPDATE sqlite_master SET rootpage = (SELECT rootpage FROM sqlite_master WHERE name='accepted') WHERE type='index' AND tbl_name=?", (name,))
+    con.commit()
+    con.close()
+    with RiskStore.open(home) as store:
+        assert any("damaged" in p for p in store.verify()), sql

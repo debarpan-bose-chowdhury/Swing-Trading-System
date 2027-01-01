@@ -303,6 +303,33 @@ class IdempotenceTests(RunEnv):
         self.run_risk(force=True)
         self.assertEqual((len(self.nav_rows()), len(self.nav_rows("shadow"))), (1, 1))
 
+    def test_a_record_put_back_from_before_the_run_gets_the_days_orders_again(self):
+        """S11-AGN-053: the finished file said the day was done, so the evening's orders and NAV row stayed lost."""
+        record_file = self.home / "portfolio.sqlite"
+        backup = record_file.read_bytes()
+        self.ok()
+        sent = sorted((a["ticker"], a["side"], a["qty"]) for a in self.signals()["actions"])
+        for f in self.home.glob("portfolio.sqlite-*"):
+            f.unlink()
+        record_file.write_bytes(backup)
+        report = self.ok()
+        self.assertFalse(report.quiet)
+        self.assertTrue(any("does not hold this day's run" in line for line in report.lines))
+        with record.open_record() as live:
+            book = live.book()
+        self.assertEqual((sorted((e.get("ticker"), e.get("side"), e.get("qty")) for e in book.intents.values()), len(book.valuations)), (sent, 1))
+        self.assertTrue(self.run_risk().quiet)  # and the day is done again
+
+    def test_a_finished_day_whose_report_page_is_missing_writes_the_page_only(self):
+        """S11-FUL-070: a full disk kept the page from being written, and no later run of the day wrote it."""
+        self.ok()
+        page = self.risk / "reports/report_2026-09-25.html"
+        page.unlink()
+        before = (self.risk / "signals/signals_2026-09-25.json").read_bytes()
+        self.assertTrue(self.run_risk().quiet)
+        self.assertTrue(page.exists())
+        self.assertEqual((self.risk / "signals/signals_2026-09-25.json").read_bytes(), before)
+
     def test_a_failed_signal_file_does_not_block_a_rerun(self):
         folder = self.risk / "signals"
         folder.mkdir(parents=True)

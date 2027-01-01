@@ -362,7 +362,7 @@ def test_a_store_file_sqlite_cannot_read_is_exit_1_naming_it(home, env, capsys):
     (home / FILE).write_bytes(b"not a database" * 100)
     copy = home / "backups" / "risk_2026-12-01.sqlite"
     copy.parent.mkdir()
-    copy.write_bytes(b"")
+    copy.write_bytes(b"a copy")
     assert cli.main(["status"], env=env) == 0 and "record: " in capsys.readouterr().out  # status still answers (S1-RK-083)
     assert cli.main(["status", "--json"], env=env) == 0 and json.loads(capsys.readouterr().out)["verified"] is False
     assert cli.main(["verify"], env=env) == 1 and copy.name in capsys.readouterr().err  # and verify names the copy (S1-RK-082)
@@ -381,4 +381,7 @@ def test_accept_takes_a_backup_and_a_failed_verify_names_it(home, env, monkeypat
     con.close()
     edit_account(home, heatCapPct=0.10)
     assert cli.main(["verify"], env=env) == 1
-    assert f"to restore the newest backup ({copies[0].name})" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert f"to restore the newest backup ({copies[0].name})" in err and f"move {FILE}-journal away" in err
+    (home / FILE).unlink()  # the record itself gone: the copy is named too
+    assert cli.main(["verify"], env=env) == 1 and copies[0].name in capsys.readouterr().err

@@ -229,11 +229,13 @@ start.
 | `STORE_ACTION` | The store's split or bonus replaced what the record had guessed from Angel One's quantity (an INFERRED_SPLIT, or a missed buy of exactly the new shares) | Nothing |
 | `AWAITING_CREDIT` | The record has a split or bonus Angel One has not credited yet (the depository takes a few days); nothing booked | Nothing; it settles when Angel One credits the shares |
 | `CREDIT_OVERDUE` | The same, still not credited after `actionGraceDays`; the ticker is held back and the sync is partial | Ask Angel One about the missing shares |
+| `COUNTED_TWICE` | A missed buy held the new shares of a split or bonus next to a real purchase, and after `actionGraceDays` Angel One's quantity shows it; that buy is taken back and the real purchase booked again as a `MISSED_BUY` | Nothing |
 | `AWAITING_STORE` | Angel One shows a new quantity at the same value (a split or bonus) and the store has no action for it yet; nothing booked | Nothing; the store usually catches up within days |
 | `INFERRED_SPLIT` | The store still had nothing after `actionGraceDays`, so a split at Angel One's ratio was booked (source BROKER_AVG); if the store later has the action, the sync replaces this one with it | Nothing; check the ratio if it looks odd |
 | `DEMERGER` | The stock went ex-demerger: part of its cost moved out, and the share count stayed. The new company's shares join your own part when Angel One credits them | For tax, use the cost split in the company's letter |
 | `UNPRICED` | A missing buy with no usable price; nothing booked | Look at the ticker |
 | `SELL_WITHOUT_SIGNAL` | A sale with no open sell order and more than your own part holds; the rest is booked from the strategy part | Move it back with `moves.csv` if it was yours |
+| `NO_ENGINE_RUN` | The record holds no orders of the evening before (the Engine did not run, or the record was put back from a backup made before it ran), so the day's trades named here went to your own part | Move them with `moves.csv` if they were the strategy's |
 | `EXPIRED` | A contract reached its expiry; closed at Angel One's last price as an ESTIMATED trade (with no price, an option at 0 and a future at its average cost) | Add the settlement price in `corrections.csv` |
 | `CONTRACT_GAP` | Angel One's net position in a contract differs from the record; booked as an ESTIMATED trade at the last price | Add the real price in `corrections.csv` |
 | `CONTRACT_UNPRICED` | A contract gap with no known price; nothing booked | Look at the contract |
@@ -262,7 +264,8 @@ A failed fetch makes the run partial, never half written: the next run catches u
   With nothing running, move `portfolio.sqlite-wal` and `portfolio.sqlite-shm` away when they are there (SQLite would write the old file's
   last changes into the new one), copy the newest good file from `<home>\backups\` over `portfolio.sqlite` and run `verify`. The
   next sync's holdings check brings back what changed since that backup as MISSED_BUY or MISSED_SELL lines (Angel One's
-  tradebook shows only the day's own fills).
+  tradebook shows only the day's own fills). The backup is made by the afternoon's sync, before the Engine writes the evening's orders: when
+  the Engine has already run that day, run it again (`python -m app.services.run`) before you trade, and it writes them again.
 - **`FAILED: tradebook` or `FAILED: holdings` in the digest:** the run is partial and skips the holdings check. The scheduled
   retry, or `python -m portfolio sync` later the same day, fetches it again and books the day's fills once.
 - **A wrong part:** add a row to `moves.csv`. **A wrong estimated price:** add a row to `corrections.csv`.

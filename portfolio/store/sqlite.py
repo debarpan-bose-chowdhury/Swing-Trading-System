@@ -99,7 +99,9 @@ class SqliteStore:
         path = home / FILE
         if readonly:
             if not path.exists():
-                raise ValueError(f"no portfolio record at {path}: run python -m portfolio sync first")
+                copies = _backups(home)
+                raise ValueError(f"no portfolio record at {path}: " + (f"the home has backups: put back the newest good file, {copies[-1]} "
+                                 "(doc/portfolio/guide.md, `verify` fails)" if copies else "run python -m portfolio sync first"))
             con = sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True, isolation_level=None)
         else:
             home.mkdir(parents=True, exist_ok=True)
@@ -117,7 +119,7 @@ class SqliteStore:
 
     def _schema(self) -> None:
         if not self._has_meta():
-            if copies := sorted((self.path.parent / "backups").glob("portfolio_*.sqlite")):  # a record a crash emptied, not a new one
+            if copies := _backups(self.path.parent):  # a record a crash emptied, not a new one
                 raise ValueError(f"{self.path} is empty, but the home has backups: put back the newest good file, {copies[-1]} "
                                  "(doc/portfolio/guide.md, `verify` fails)")
             if self.readonly:
@@ -295,7 +297,8 @@ class SqliteStore:
 
     # --- backup ------------------------------------------------------------------------------------------------------
     def backup(self, dest: Path) -> None:
-        """A consistent copy of the file at dest (SQLite's online backup), written beside it then moved in place."""
+        """A consistent copy of the file at dest (SQLite's online backup), written beside it then moved in place. OSError when it can't be
+        written (a full disk); nothing half written stays."""
         dest = check_home(Path(dest).parent) / Path(dest).name
         dest.parent.mkdir(parents=True, exist_ok=True)
         tmp = dest.with_name(dest.name + ".tmp")
@@ -303,9 +306,17 @@ class SqliteStore:
         target = sqlite3.connect(tmp)
         try:
             self._con.backup(target)
+        except sqlite3.Error as e:
+            target.close()
+            tmp.unlink(missing_ok=True)
+            raise OSError(f"{dest}: the backup was not written ({e})") from e
         finally:
             target.close()
         replace_file(tmp, dest)
+
+
+def _backups(home: Path) -> list[Path]:
+    return sorted((home / "backups").glob("portfolio_*.sqlite"))
 
 
 def _head(seq: int, h: str) -> str:

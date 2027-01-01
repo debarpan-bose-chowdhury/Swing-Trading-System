@@ -16,7 +16,8 @@ number and hash, numbered from 1, so a deleted last row is caught too).
   signal files already written.
 - One writer at a time: each write is one BEGIN IMMEDIATE transaction (the check and the insert see one state); readers open
   the file read-only (mode=ro), which creates nothing. A file sqlite cannot open (not a database, locked past the busy timeout,
-  a hot journal a read-only open cannot roll back) is Refused naming the file and sqlite's message.
+  a hot journal a read-only open cannot roll back) is Refused naming the file and sqlite's message. verify() also runs sqlite's own
+  integrity check: a journal left beside a file copied over the record can damage its index while every row still hashes.
 """
 
 import hashlib
@@ -118,6 +119,11 @@ class RiskStore:
         self._con, self.path, self.readonly = con, path, readonly
 
     @staticmethod
+    def newest_backup(home: Path) -> Path | None:
+        """The newest backup that holds anything (a full disk could leave an empty file there before backups were moved in place)."""
+        return max((p for p in (Path(home) / BACKUPS).glob("risk_*.sqlite") if p.stat().st_size), default=None)
+
+    @staticmethod
     def exists(home: Path) -> bool:
         """Whether home holds a risk.sqlite."""
         return (Path(home) / FILE).is_file()
@@ -143,7 +149,9 @@ class RiskStore:
         home = check_home(home)
         path = home / FILE
         if readonly and not path.is_file():
-            raise Refused(f"no risk record at {path}: nothing accepted yet, run python -m risk accept")
+            copy = cls.newest_backup(home)
+            raise Refused(f"no risk record at {path}: " + (f"the home has backups: put back the newest, {copy} (python -m risk verify says how)"
+                          if copy else "nothing accepted yet, run python -m risk accept"))
         if not readonly:
             home.mkdir(mode=0o700, parents=True, exist_ok=True)
         new = not path.exists()
@@ -216,8 +224,11 @@ class RiskStore:
         """The record's problems, one line each (none when it verifies): a row whose hash or link does not match, version numbers
         that do not run 1, 2, 3, an accepted row whose files hash is not its texts', a table whose last row is not the last head
         written (a row deleted from the end), a gap in the heads or in one table's heads, a head that does not match its row, and
-        a trigger missing or not the one the schema creates."""
+        a trigger missing or not the one the schema creates; and a file sqlite itself finds damaged."""
         problems: list[str] = []
+        whole = self._con.execute("PRAGMA integrity_check(1)").fetchone()[0]
+        if whole != "ok":
+            problems.append(f"the file is damaged ({whole})")
         rows = {"accepted": self._walk_accepted(problems), "reviews": self._walk_reviews(problems)}
         self._check_heads(rows, problems)
         self._check_triggers(problems)
@@ -331,17 +342,24 @@ class RiskStore:
         return AcceptedVersion(no, sha, account_text, MappingProxyType(values), at)
 
     def backup(self, today: str) -> Path:
-        """A consistent copy of the record at <home>/backups/risk_<today>.sqlite (SQLite's online backup, owner-only), then copies
-        older than BACKUP_DAYS removed, the newest always kept. Returns the copy's path."""
+        """A consistent copy of the record at <home>/backups/risk_<today>.sqlite (SQLite's online backup, owner-only), written beside it
+        then moved in place, so one that fails (a full disk) leaves the old copies as they were; then copies older than BACKUP_DAYS
+        removed, the newest always kept. Returns the copy's path."""
         folder = self.path.parent / BACKUPS
         folder.mkdir(mode=0o700, exist_ok=True)
         dest = folder / f"risk_{today}.sqlite"
-        target = sqlite3.connect(dest)  # the backup writes the copy in one transaction of its own: a crash leaves the old copy
+        tmp = dest.with_name(dest.name + ".tmp")
+        tmp.unlink(missing_ok=True)
+        target = sqlite3.connect(tmp)
         try:
-            os.chmod(dest, 0o600)
+            os.chmod(tmp, 0o600)
             self._con.backup(target)
-        finally:
+        except BaseException:
             target.close()
+            tmp.unlink(missing_ok=True)
+            raise
+        target.close()
+        os.replace(tmp, dest)
         keep = (datetime.fromisoformat(today) - timedelta(days=BACKUP_DAYS)).date().isoformat()
         for old in sorted(folder.glob("risk_*.sqlite"))[:-1]:
             if old.stem.removeprefix("risk_") < keep:
@@ -411,4 +429,15 @@ class _Transaction:
                 raise Refused(f"{self._check.path} does not verify ({problems[0]}); nothing written: run python -m risk verify")
 
     def __exit__(self, kind: object, *exc: object) -> None:
-        self._con.execute("ROLLBACK" if kind else "COMMIT")
+        if not kind:
+            try:
+                self._con.execute("COMMIT")
+                return
+            except BaseException:
+                self._undo()
+                raise
+        self._undo()
+
+    def _undo(self) -> None:
+        if self._con.in_transaction:  # sqlite may already have rolled back (disk full, I/O error): keep the real error
+            self._con.execute("ROLLBACK")
