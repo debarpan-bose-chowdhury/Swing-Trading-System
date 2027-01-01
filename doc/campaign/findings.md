@@ -237,6 +237,19 @@ Angle: lives over many days; weeks and months of the sync, the store, the limits
 | S9-DAY-065, 066 | Shares sold while the bonus shares were on their way: the sync took the missing ones for a sale it had not seen, and booked it at a guessed price. |
 | S9-LIF-078, 079 | One old sale of more than was held stopped every later entry from being taken back. |
 
+## Suite 10 (run on Beast 2027-01-02: 500 cases, 500 passed)
+
+Angle: two things at once; two happenings on one day, two facts about one stock, two programs at the same moment, two troubles in one mail.
+
+Two defects showed while the cases were being tried out. Both were fixed with suite 9's (PR 65), before this run:
+
+| Case | What was wrong |
+|---|---|
+| S10-GUE-027, 048, 049 | After a guessed split and a sale of more than the old share count, the store's own split or bonus stopped every later sync. |
+| S10-SEE-006, 013, 019, 024, 028, 031, 034, 035, 037 | The daily mail never named a day whose index close was carried: the line was made before the index was read. |
+
+Left as it is: if the guessed ratio and the real one differ and shares were sold in between, the sync can still stop.
+
 ## Checks with no finding
 
 - All 11 locks: every package comes from PyPI, every file has a hash, and `uv lock --check` passes for each.
