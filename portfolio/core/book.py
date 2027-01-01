@@ -275,11 +275,12 @@ class Book:
                 put(part, Lot(lot.lot_id, self._as_on(t, lot.qty, ex_date), lot.price, lot.cps, lot.acquired, lot.source))
                 pool[part][lot.lot_id].source = lot.source
         for ticker, day, src, dst, _, _, moved in reversed(self.moves):
-            for lot_id, qty in moved if ticker == t and day >= ex_date else ():
+            for lot_id, qty in reversed(moved) if ticker == t and day >= ex_date else ():
                 if (lot := pool[dst].get(lot_id)) is not None:
                     back = self._as_on(t, qty, ex_date, day)
                     lot.qty -= back
-                    put(src, Lot(lot_id, back, lot.price, lot.cps, lot.acquired, lot.source))
+                    pool[src] = {lot_id: Lot(lot_id, 0, lot.price, lot.cps, lot.acquired, lot.source), **pool[src]}  # a move takes the first lot
+                    pool[src][lot_id].qty += back
         return {part: sorted((lot for lot in lots.values() if lot.qty > 0), key=lambda lot: lot.acquired) for part, lots in pool.items()}
 
     def earning(self, t: str, part: str, ex_date: str) -> int:
