@@ -349,13 +349,18 @@ class Book:
     def _repaid(self, e: Event, act: Callable[[], list[str]]) -> list[str]:
         """Run act (a split or bonus), then pay the dividends already booked with a later ex-date on the shares it makes them."""
         t = e.get("ticker")
-        paid = {i: self.earning(t, part, day) for i, (day, part, ticker, _) in enumerate(self.income) if ticker == t and day > e.day}
+        paid: dict[tuple[str, float], dict[str, tuple[int, float]]] = {}  # (ex-date, rupees a share) -> part -> its row in income, amount
+        for i, (day, part, ticker, amount) in enumerate(self.income):
+            if ticker == t and day > e.day and (shares := self.earning(t, part, day)):
+                paid.setdefault((day, round(amount / shares, 6)), {})[part] = (i, amount)
         flags = act()
-        for i, before in paid.items():
-            day, part, _, amount = self.income[i]
-            right = amount * self.earning(t, part, day) / before if before else amount
-            if right != amount:
-                self.income[i] = (day, part, t, right)
+        for (day, rate), rows in paid.items():
+            for part in ("strategy", "own"):
+                i, amount = rows.get(part, (len(self.income), 0.0))
+                right = self.earning(t, part, day) * rate
+                if abs(right - amount) < 0.005:
+                    continue
+                self.income[i:i + 1] = [(day, part, t, right)]  # a part that held nothing until now gets a row of its own
                 if part == "strategy":
                     self._cash = cents(self._cash + right - amount)
         return flags
