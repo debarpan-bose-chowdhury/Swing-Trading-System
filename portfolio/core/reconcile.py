@@ -176,7 +176,7 @@ def reconcile(book: Book, observed: Mapping[str, tuple[int, float]], day: str, r
                 lines.append(f"CREDIT_OVERDUE {t}: book {bq}, broker {oq}: the split or bonus of {ex} is still not credited after "
                              f"{grace_days} days; nothing booked; ask Angel One")
             continue
-        if _value_kept(bq, ba, oq, oa, tol):
+        if not sold_unseen and _value_kept(bq, ba, oq, oa, tol):
             since = since_of.get(t, day)
             if _days(since, day) < grace_days:
                 waiting[t] = since

@@ -681,6 +681,20 @@ def test_a_purchase_nobody_saw_is_kept_while_the_new_shares_are_really_missing(e
     assert any(x.startswith("CREDIT_OVERDUE AAA: book 23, broker 13") for x in lines)
 
 
+def test_an_old_split_learned_late_takes_back_the_buy_guessed_from_its_shares_at_once(env):
+    """S12-MIS-073: 2 more bought and a 1:5 split in a month away; the first sync back guessed 50 bought, the store told of the split later."""
+    env.intent("AAA", "BUY", 10)
+    env.market.closes_by[("AAA", MON)] = 100.0
+    env.day(MON, FakeBroker(tradebook=[tb("AAA-EQ", "BUY", 10, 100.0, "1")], holdings=[hold("AAA-EQ", 10, 100.0)]))
+    env.day("2026-10-26", FakeBroker(holdings=[hold("AAA-EQ", 60, 20.0)]))
+    env.market.acts.append(split("2026-10-01", 5.0))
+    env.market.closes_by[("AAA", "2026-10-26")] = 20.0
+    lines = env.day("2026-10-27", FakeBroker(holdings=[hold("AAA-EQ", 60, 20.0)])).lines
+    b = env.book()
+    assert [x.split(":")[0] for x in lines if "AAA" in x][:2] == ["COUNTED_TWICE AAA", "MISSED_BUY AAA"] and env.store.verify().ok
+    assert sorted(lot.qty for part in b.parts if (p := b.position("AAA", part)) for lot in p.lots) == [10, 50]
+
+
 @pytest.mark.parametrize("kind", ["Dividend", "Bonus"])
 def test_the_store_catching_up_after_the_first_sync_back_still_brings_an_old_action(env, kind):
     """S12-MIS-080, 081: away for a month; the sync ran first, and the next one looked back only the grace."""

@@ -452,7 +452,13 @@ def _record(cfg, today, now_hhmm, kind, home, log, report, market, store, charge
         # an inferred split waits for the store's own
         window = max(back(first_reconciled_day(store), 1), min(prev or today, _actions_after(store, today, grace), *map(back, inferred)))
         actions = _store_actions(market, book, stored, held, window, today)
-        actions += _counted_twice(book, stored, awaiting_since(store, today), observed, today, grace)
+        # with the new actions: the shares of one learned past its grace may have been guessed to be a missed buy already
+        trial = _Run(replay.load(store, PORTFOLIO, then=actions), dict(stored), run_id)
+        for e in actions:
+            trial.add(e)
+        trial.settle()
+        waiting = {e.get("ticker"): e.day for e in actions if e.kind in ("Split", "Bonus")} | awaiting_since(store, today)
+        actions += _counted_twice(trial.book, trial.stored, waiting, observed, today, grace)
     book = replay.load(store, PORTFOLIO, then=actions)  # a Reverse of an earlier inferred split replays the whole log
     run = _Run(book, stored, run_id)
     inputs_dir = home / "inputs"
