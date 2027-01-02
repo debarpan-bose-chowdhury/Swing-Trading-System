@@ -274,7 +274,7 @@ Left as it is: if the guessed ratio and the real one differ and shares were sold
 
 ## Suite 12 (run on Beast 2027-01-02: 500 cases, 487 passed, 13 failed cases, 3 defects, and 1 found by a backtest)
 
-Angle: the computer was off, late, or asked twice. Not fixed yet: to be discussed first.
+Angle: the computer was off, late, or asked twice. All four are fixed.
 
 | Case | What is wrong |
 |---|---|

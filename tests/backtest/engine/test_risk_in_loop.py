@@ -177,7 +177,8 @@ class GuardCaps(unittest.TestCase):
 
         def replayed(twr):
             twr = tuple(twr)
-            return Caps(replay_drawdown(acct.drawdown, twr, set()), volatility_cap(acct.vol_target_pct, acct.vol_window_days, twr), twr[-1][0])
+            cap = replay_drawdown(acct.drawdown, twr, set(), acct.min_order["newPctOfNav"])
+            return Caps(cap, volatility_cap(acct.vol_target_pct, acct.vol_window_days, twr), twr[-1][0])
 
         a = [("2026-01-01", 1.0), ("2026-01-02", 1.2), ("2026-01-05", 1.1)]
         for n in range(1, 4):
@@ -186,6 +187,10 @@ class GuardCaps(unittest.TestCase):
         self.assertEqual(guard.caps(at(b)), replayed(b))
         self.assertEqual(guard.caps(at(b[:2])), replayed(b[:2]))  # shorter than what was stepped
         self.assertEqual(guard.caps(at(b)), replayed(b))
+        still = [("2026-01-01", 1.0), *((f"2026-01-{d:02d}", 0.91) for d in range(2, 31))]  # the cap is 4.9%, under four smallest orders
+        for n in range(1, len(still) + 1):
+            self.assertEqual(guard.caps(at(still[:n])), replayed(still[:n]))
+        self.assertTrue(guard.caps(at(still)).drawdown.locked)
 
 
 def halted_from(day: str):

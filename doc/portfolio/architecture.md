@@ -127,7 +127,7 @@ that the lot quantities add up to the position after every session.
 2. Log in; fetch tradebook, positions and holdings (a failed fetch does not stop the others); keep each raw reply. Then
    fetch the funds (only if the tradebook came), for the cash line of step 7.
 3. First sync: SEED buys from the seed file (no cash moves). A row the market data store contradicts fails the sync, nothing booked.
-4. Cash flows; the store's corporate actions for the held tickers over a window starting `actionGraceDays` before today (or
+4. Cash flows; the store's corporate actions for the held tickers over a window starting `actionGraceDays` before today (or at the newest session the store had at the last sync, or
    before an inferred split, or at the last sync if earlier), never before the day before the first reconciled sync, so an action the
    store learns late is still booked, once by its key, each on the lots bought before its ex-date. The first sync books the
    seeded tickers' actions with the go-live day as their ex-date: the seeded holdings do not show them yet. A store split or

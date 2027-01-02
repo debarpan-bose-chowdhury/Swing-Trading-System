@@ -12,6 +12,7 @@ from itertools import pairwise
 from risk.core.account import Drawdown
 
 TRADING_DAYS_PER_YEAR = 252
+STUCK_ORDERS, STUCK_SESSIONS = 4, 20  # a cushion cap too small for this many smallest orders, on an index still for that many sessions, locks
 DECIMALS = 6  # drawdown and cap are rounded before comparing: 14.999999999999997% must not fall on the wrong side of 15%
 
 
@@ -29,9 +30,10 @@ class CapState:
     reason: str
 
 
-def replay_drawdown(rule: Drawdown, twr: Sequence[tuple[str, float]], rebalance_days: set[str]) -> CapState:
-    """The drawdown cap after the last day of twr ((ISO date, index value), ascending). An empty or one-day series is 100%."""
-    stepper = Stepper(rule)
+def replay_drawdown(rule: Drawdown, twr: Sequence[tuple[str, float]], rebalance_days: set[str], smallest: float = 0.0) -> CapState:
+    """The drawdown cap after the last day of twr ((ISO date, index value), ascending). An empty or one-day series is 100%.
+    smallest: as Stepper."""
+    stepper = Stepper(rule, smallest)
     for day, value in twr:
         stepper.step(day, value, day in rebalance_days)
     return stepper.state()
@@ -41,10 +43,12 @@ class Stepper:
     """The drawdown cap built one day at a time: step adds the series' next (day, value), state is the cap after the last day
     stepped. replay_drawdown is a fresh Stepper over the whole series, so a caller that keeps one and steps each new day (the
     backtest, one day a session) gets what a replay of the series so far gives. The rule is fixed: a caller whose rule changes
-    (a new restartFrom) starts a new Stepper and steps the series again."""
+    (a new restartFrom) starts a new Stepper and steps the series again. smallest: the smallest new order as a share of NAV
+    (minOrder.newPctOfNav), which tells a cushion cap nothing can be bought under (_stuck); 0 leaves that check out."""
 
-    def __init__(self, rule: Drawdown) -> None:
-        self.rule = rule
+    def __init__(self, rule: Drawdown, smallest: float = 0.0) -> None:
+        self.rule, self._smallest = rule, smallest
+        self._value, self._still = 0.0, 0  # cushion only: the last value, and the sessions it has not moved
         if rule.kind == "cushion":
             self._max_dd, self._m = _need(rule.max_drawdown_pct, "maxDrawdownPct"), _need(rule.multiplier, "multiplier")
         else:
@@ -82,11 +86,19 @@ class Stepper:
             self._peak, self._locked, self._since = value, False, None
         self._peak = max(self._peak, value)
         dd = self._dd = _drawdown(self._peak, value)
+        self._still = self._still + 1 if math.isclose(value, self._value, rel_tol=1e-9) else 0
+        self._value = value
         if not self._locked:
             max_dd, m = self._max_dd, self._m
             self._cap = 1.0 if dd <= 0 else 0.0 if dd >= max_dd else round(min(1.0, max(0.0, m * (max_dd - dd) / (1 - dd))), DECIMALS)
-            if self._cap <= 0:
-                self._locked, self._since = True, day
+            if self._cap <= 0 or self._stuck():
+                self._cap, self._locked, self._since = 0.0, True, day
+
+    def _stuck(self) -> bool:
+        """Whether the cap has stopped all buying short of 0: it holds fewer than STUCK_ORDERS smallest orders, and the index has not
+        moved for STUCK_SESSIONS, so nothing is held or bought. Then the index, and with it the cap, never moves again; only a lock
+        can be restarted. Under a cap this low a strategy that stays in cash by its own choice locks too."""
+        return self._still >= STUCK_SESSIONS and self._cap < STUCK_ORDERS * self._smallest
 
     def _steps(self, day: str, value: float, rebalance: bool) -> None:
         """The old live ladder's step (before the risk manager) without the regime and NAV-above-minimum conditions: a step down

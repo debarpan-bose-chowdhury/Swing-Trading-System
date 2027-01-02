@@ -155,9 +155,10 @@ the minimums, the blocked names, the trading state).
 
 ### Level 2: the drawdown cap (`risk/core/drawdown.py`)
 
-`Stepper(rule)` steps one (day, index value) at a time; `state()` is the `CapState` after the last day (cap, drawdown, peak,
+`Stepper(rule, smallest)` steps one (day, index value) at a time; `state()` is the `CapState` after the last day (cap, drawdown, peak,
 locked, lockedSince, rung, reason). `replay_drawdown` is a fresh Stepper over the whole series. Drawdowns are rounded to 6
-decimals before comparing. Cushion: cap = 1 at a new high, else clamp(m × (maxDD − dd) ÷ (1 − dd), 0, 1); 0 locks. Steps: the old
+decimals before comparing. Cushion: cap = 1 at a new high, else clamp(m × (maxDD − dd) ÷ (1 − dd), 0, 1); 0 locks, and so does a cap
+under four smallest orders on an index still for 20 sessions. Steps: the old
 ladder without its regime and NAV-above-minimum conditions (ADR 0011). A lock lifts only at a `restartFrom` after the lock and on
 or before the day, which resets the peak. Empty and one-day series give 100%.
 

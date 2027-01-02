@@ -352,3 +352,28 @@ def test_steps_a_rebalance_day_whose_floor_equals_the_rung_is_no_rung_change_and
     fridays = {"2026-09-18", "2026-09-25"}  # W38: the wait is over but 16% still demands rung 2; W39: 5%
     assert at(steps(weeks=2), *days[:3], rebalance=fridays).rung == 2
     assert at(steps(weeks=2), *days, rebalance=fridays).rung == 1  # three weeks since the W36 step down, not one since W38
+
+def still(fall: float, sessions: int, then=()):
+    """A peak, a fall, and sessions on which nothing is held: the index stays where it is."""
+    first = date(2026, 1, 1)
+    values = [1.0, *[round(1 - fall, 6)] * (sessions + 1), *then]
+    return [((first + timedelta(days=i)).isoformat(), v) for i, v in enumerate(values)]
+
+
+@pytest.mark.parametrize("fall, sessions, smallest, locked", [
+    (0.28, 20, 0.03, True), (0.28, 19, 0.03, False),  # a month without a move, not a day less
+    (0.27, 20, 0.03, False),  # 13.7% still holds four orders of 3%
+    (0.28, 20, 0.0, False), (0.28, 20, 0.02, False), (0.0, 60, 0.03, False)])
+def test_a_cushion_cap_too_small_to_buy_anything_locks_once_the_index_stands_still(fall, sessions, smallest, locked):
+    """The backtest of March 2018: at a 28% fall no order reached the minimum, so the index and the cap never moved again."""
+    state = replay_drawdown(cushion(), still(fall, sessions), set(), smallest)
+    assert state.locked is locked and (state.cap == 0.0) is locked
+    assert state.locked_since == ("2026-01-22" if locked else None)
+
+
+def test_a_restart_lifts_that_lock_and_a_moving_index_never_makes_it():
+    days = still(0.28, 25)
+    state = replay_drawdown(cushion(restart="2026-01-24"), days, set(), 0.03)
+    assert (state.cap, state.locked, state.peak) == (1.0, False, 0.72)
+    moving = [(d, v + 0.0001 * (i % 2)) for i, (d, v) in enumerate(still(0.28, 40))]
+    assert not replay_drawdown(cushion(), moving, set(), 0.03).locked

@@ -149,6 +149,9 @@ With `maxDD` 0.30 and `m` 3.33: 100% at a new high, 74% at a 10% drawdown, 42% a
 the index, up as well as down, so the account re-risks as it recovers, with no waiting rule.
 
 - **The floor locks.** When the cap reaches 0% the account is flat and stays flat, whatever the market does, until you restart it.
+- **A cap too small to buy anything locks too.** Just above the floor every order can fall under the minimum: nothing is bought, the
+  index stands still, and the cap with it. So when the cap holds fewer than four smallest orders (4 × `minOrder.newPctOfNav`, 12% at
+  the default 3%) and the index has not moved for 20 sessions, the cap locks at 0%. The mail's `DRAWDOWN_LOCKED` line says since when.
 - **Choosing m.** The cap is 100% only while the drawdown is at most (m × maxDD − 1) ÷ (m − 1). With m × maxDD at 1 or below
   (3.33 × 0.30 = 0.999) the cap starts falling at the first dip below the peak; with m = 5 and maxDD 0.30 it holds 100% until a
   12.5% drawdown, then falls faster. So pick m at least 1 ÷ maxDD (3.34 for 30%) if you want room for an ordinary dip. At a new
@@ -323,7 +326,7 @@ below the smallest top-up: its charges weigh much; it is still sent).
 | `ACCOUNT_NOT_ACCEPTED` in the mail | Section 8 |
 | Every buy refused `NO_SURVEILLANCE_DATA` | The store's lists are older than `maxListAgeDays`: run `marketdata update`, check `marketdata status` |
 | Buys refused `MIN_ORDER` on a small account | The minimum is the lower of the rupee figure and the NAV share; lower `minOrder` and accept |
-| Nothing bought for weeks after a fall | The drawdown cap is at 0% and locked; section 5, restart |
+| Nothing bought for weeks after a fall | The drawdown cap is at 0% and locked (`DRAWDOWN_LOCKED` in the mail); section 5, restart |
 
 ## 13. Exit codes
 

@@ -152,7 +152,7 @@ class Guard:
         rule = self.account.drawdown
         stale = self._stepped and (len(book.twr) < self._stepped or book.twr[self._stepped - 1][0] != self._last)
         if self._stepper is None or self._stepper.rule != rule or stale:
-            self._stepper, self._stepped, self._caps = Stepper(rule), 0, None
+            self._stepper, self._stepped, self._caps = Stepper(rule, self.account.min_order["newPctOfNav"]), 0, None
         if self._caps is None or self._caps[0] != book.asof:
             for day, value in book.twr[self._stepped:]:
                 self._stepper.step(day, value, day in book.rebalance_days)

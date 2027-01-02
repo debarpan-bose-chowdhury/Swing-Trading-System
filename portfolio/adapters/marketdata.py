@@ -85,6 +85,10 @@ class StoreActions:
         bars = self.md.bars([ticker], start=start, end=day, adjust="raw")
         return float(bars.close.iloc[-1]) if len(bars) else None
 
+    def stored_through(self) -> str | None:
+        """The newest session the store has: after an absence it can be far behind the day of the sync."""
+        return self.md.date
+
     def is_trading_day(self, day: str) -> bool:
         return bool(self.md.calendar().is_trading_day(day))
 

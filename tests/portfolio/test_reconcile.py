@@ -166,8 +166,17 @@ def test_keys_are_stable_so_a_rerun_adds_nothing_twice():
 def test_a_split_still_not_credited_after_the_grace_days_is_overdue_and_held_back():
     old = {"A": (2.0, "2025-12-20")}
     for seen in ({"since": {"A": "2025-12-20"}}, {"synced": "2025-12-19"}):  # the last sync waited for it; no sync since the ex-date
-        events, lines = run(book(buy("A", 20)), {"A": (10, 100.0)}, actions=old, **seen)
+        events, lines = run(book(buy("A", 20)), {"A": (10, 200.0)}, actions=old, **seen)  # the average before the split
         assert events == [] and lines[0].startswith("CREDIT_OVERDUE A")
+
+
+@pytest.mark.parametrize("average, sold", [(200.0, False), (150.0, False), (140.0, True), (100.0, True), (0.0, False)])
+def test_the_brokers_average_tells_a_missing_credit_from_a_sale_nobody_saw(average, sold):
+    """S12-MIS-033: half the shares sold unseen before a split leave the quantity a missing credit leaves."""
+    events, lines = run(book(buy("A", 20)), {"A": (10, average)}, actions={"A": (2.0, "2025-12-20")}, since={"A": "2025-12-20"})
+    assert lines[0].startswith("MISSED_SELL A" if sold else "CREDIT_OVERDUE A") and bool(events) is sold
+    recent, lines = run(book(buy("A", 20)), {"A": (10, average)}, actions={"A": (2.0, "2026-01-02")})
+    assert recent == [] and lines[0].startswith("AWAITING_CREDIT A")  # within the grace it may only be late
 
 
 def test_a_sale_missed_after_an_old_bonus_was_credited_is_a_trade():

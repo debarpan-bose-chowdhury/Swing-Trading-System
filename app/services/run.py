@@ -739,6 +739,9 @@ def review_lines(sig: dict) -> list[str]:
     lines = [f"Risk review (account v{sig['account']['version']}, {lim['tradingState']}): "
              + (", ".join(f"{k} {v}" for k, v in sorted(counts.items())) or "no orders")
              + f"; invested cap {lim['investedCapPct']:.0%}, drawdown cap {sig['ladder']['maxInvestedPct']:.0%}, heat {sig['exposure']['heatPct']:.0%}"]
+    if sig["ladder"]["flatLocked"]:
+        lines.append(f"DRAWDOWN_LOCKED since {lim['drawdown']['lockedSince']}: the fall leaves no room to buy, so nothing is bought until you restart it: "
+                     "set drawdown.restartFrom in account.json to a later day, then run python -m risk accept (risk guide, section 5)")
     if sig["riskSells"]:
         lines.append("Risk sells: " + ", ".join(f"{s['ticker']} {s['qty']} {s['reason']}" for s in sig["riskSells"]))
     cut = [v for v in sig["verdicts"] if v["status"] in ("REFUSED", "TRIMMED", "MERGED")]

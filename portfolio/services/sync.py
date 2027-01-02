@@ -10,8 +10,9 @@ is read-only. One run writes all its events, its run row and the book's snapshot
    <home>/snapshots/<kind>_<day>.json. Then the funds, for step 7's cash line only.
 3. First sync only: SEED buys from the seed file; a row that can't be right (inputs.read_seed) fails the sync with nothing booked.
 4. Cash flows from cash_flows.csv; corporate actions from the market data store for the held tickers over a window that
-   reaches back the grace (ADR 0009); on the first sync, the seeded tickers' actions with that day as their ex-date (the seed
-   cannot show them yet). A split or bonus with no lot bought before its ex-date is skipped: it would scale nothing.
+   reaches back the grace, or to what the store had at the last sync (ADR 0009); on the first sync, the seeded tickers' actions
+   with that day as their ex-date (the seed cannot show them yet). A split or bonus with no lot bought before its ex-date is
+   skipped: it would scale nothing.
 5. Today's fills of every instrument (ADR 0012), oldest fill first: delivery shares on NSE or BSE routed to a part, buys and
    sales alike split fill by fill (core.routing); intraday trades and contracts to the own part; charges per (ticker, side,
    exchange) group at the segment's rates, split by value (on a rerun the same day a booked fill keeps its charges and the new ones
@@ -148,6 +149,14 @@ def awaiting_since(store: EventStore, before: str) -> dict[str, str]:
     return dict(runs[-1].summary.get("awaiting", {})) if runs else {}
 
 
+def _actions_after(store: EventStore, today: str, grace: int) -> str:
+    """The day after which the store may hold actions no sync has seen: the grace before today, or further back the newest session the
+    store had at the last sync (the first sync after an absence can run before the market data has caught up)."""
+    runs = [r.summary for r in store.runs(COMMAND) if r.status in ("ok", "partial")]
+    seen = runs[-1].get("storedThrough") if runs else None
+    return min(filter(None, (seen, (date.fromisoformat(today) - timedelta(days=grace)).isoformat())))
+
+
 def _store_actions(market, book, stored: Mapping[str, Event], held: set[str], since: str, today: str) -> list[Event]:
     """The store's splits, bonus issues, demergers and dividends of the tickers held, or sold since, with ex-dates in (since, today], a key once (an
     action the store learned late arrives on a later sync). A new split or bonus of a ticker whose split the record inferred
@@ -179,7 +188,7 @@ def _store_actions(market, book, stored: Mapping[str, Event], held: set[str], si
 
 
 def _counted_twice(book, stored: Mapping[str, Event], waiting: Mapping[str, str], observed, today: str, grace: int) -> list[Event]:
-    """A Reverse of each missed buy that held a split's or bonus's new shares too (reconcile.counted_twice), once their credit is
+    """A Reverse of each missed trade guessed from holdings that showed a split's or bonus's new shares too (reconcile.counted_twice), once their credit is
     overdue: until then Angel One may only be late. The day's holdings check then books what was really bought."""
     out = []
     for t, ex in sorted(waiting.items()):
@@ -187,7 +196,7 @@ def _counted_twice(book, stored: Mapping[str, Event], waiting: Mapping[str, str]
             continue
         ratio = next((float(e.get("ratio")) for e in stored.values() if e.kind in ("Split", "Bonus") and e.source == "STORE_ACTION"
                       and e.get("ticker") == t and e.day == ex and e.key not in book.voided), None)
-        if keys := counted_twice(book, t, ratio, ex, observed[t][0]):
+        if keys := counted_twice(book, t, ratio, ex, *observed[t]):
             out.append(Event(PORTFOLIO, "strategy", today, "Reverse", f"REV-TWICE-{t}-{today}", {"keys": keys, "reason": "counted twice"}, "BROKER_AVG"))
     return out
 
@@ -200,7 +209,7 @@ def _action_waits(market, store: EventStore, today: str, grace: int) -> bool:
         return False
     book, stored = replay.load(store, PORTFOLIO), {e.key: e for _, e in store.events(PORTFOLIO)}
     held = {t for part in ("strategy", "own") for t in book.positions(part) if instruments.is_delivery(t)}
-    since = max(first_reconciled_day(store), (date.fromisoformat(today) - timedelta(days=grace)).isoformat())
+    since = max(first_reconciled_day(store), _actions_after(store, today, grace))
     return any(e.kind != "Dividend" and e.kind != "Reverse" for e in _store_actions(market, book, stored, held, since, today))
 
 
@@ -440,7 +449,8 @@ def _record(cfg, today, now_hhmm, kind, home, log, report, market, store, charge
         book = replay.load(store, PORTFOLIO)
         held = {t for part in ("strategy", "own") for t in book.positions(part) if instruments.is_delivery(t)}  # the store's shares only
         inferred = [x.day for x in stored.values() if x.kind == "Split" and x.source == "BROKER_AVG" and x.key not in book.voided]
-        window = max(back(first_reconciled_day(store), 1), min(prev or today, back(today), *map(back, inferred)))  # an inferred split waits
+        # an inferred split waits for the store's own
+        window = max(back(first_reconciled_day(store), 1), min(prev or today, _actions_after(store, today, grace), *map(back, inferred)))
         actions = _store_actions(market, book, stored, held, window, today)
         actions += _counted_twice(book, stored, awaiting_since(store, today), observed, today, grace)
     book = replay.load(store, PORTFOLIO, then=actions)  # a Reverse of an earlier inferred split replays the whole log
@@ -481,8 +491,8 @@ def _record(cfg, today, now_hhmm, kind, home, log, report, market, store, charge
         run.add(e)
     lines += [f"DEMERGER {e.get('ticker')} {e.day}: its cost is now 1/{float(e.get('ratio')):.3g} of before (from prices; the company's letter gives the"
               " exact split); the new company's shares join your own holdings when Angel One credits them" for e in actions if e.kind == "Demerger"]
-    lines += [f"COUNTED_TWICE {e.key.removeprefix('REV-TWICE-')[:-11]}: a missed buy held the new shares of a split or bonus too; it is taken "
-              "back and booked again without them" for e in actions if e.key.startswith("REV-TWICE-")]
+    lines += [f"COUNTED_TWICE {e.key.removeprefix('REV-TWICE-')[:-11]}: a missed trade was guessed from holdings that showed a split or bonus too; it is taken "
+              "back, and what was really traded is booked from Angel One's quantity" for e in actions if e.key.startswith("REV-TWICE-")]
     if any(e.kind == "Reverse" and not e.key.startswith("REV-TWICE-") for e in actions):
         lines.append("STORE_ACTION " + ", ".join(e.get("ticker") for e in actions if e.kind in ("Split", "Bonus") and
                                                   any(r.key == f"REV-{e.key}" for r in actions))
@@ -606,7 +616,7 @@ def _record(cfg, today, now_hhmm, kind, home, log, report, market, store, charge
 
     added = record(run.events, "partial" if report.partial else "ok",
                    {"reconciled": observed is not None, "events": len(run.events), "heldBack": sorted(held_back), "awaiting": awaiting,
-                    "missedDays": gaps, **cash},
+                    "missedDays": gaps, "storedThrough": market.stored_through(), **cash},
                    {"day": today, "state": book.snapshot()})
     try:
         exports.refresh(home, book, market, today, frozenset(k for k, e in run.stored.items() if e.kind == "WriteOff"), prices)
