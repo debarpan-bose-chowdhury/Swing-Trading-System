@@ -195,4 +195,5 @@ The live run's gate reads the newest sync run row: it waits until the sync for i
   demerger counts the shares of the evening before its ex-date, sold or moved since or not.
 - Writing an event costs a read of the portfolio's keys (O(events)); fine at today's size of a few thousand events a year.
 - The shadow books cash per fill in paise, as the live record does.
-- Restoring a backup loses the fills since it; the next sync's holdings check books them as MISSED_BUY or MISSED_SELL.
+- Restoring a backup loses the fills since it; the next sync's holdings check books them as MISSED_BUY or MISSED_SELL, and
+  the Engine's next run of that day writes its orders and NAV row again.

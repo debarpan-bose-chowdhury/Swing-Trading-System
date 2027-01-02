@@ -21,7 +21,7 @@ class Program:
         if not line: raise RuntimeError(f"the program ended: {self.p.stderr.read()[-400:]}")
         return line
     def go(self): self.p.stdin.write("\\n"); self.p.stdin.flush(); return self
-    def kill(self): self.p.kill(); self.p.wait(); return self
+    def kill(self): self.p.kill(); self.p.communicate(); return self  # its output ends with the program, a moment after the launcher
     def end(self): out, err = self.p.communicate(timeout=120); return out.strip().splitlines()
 '''
 LOCK = PROGRAMS + '''

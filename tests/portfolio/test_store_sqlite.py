@@ -7,12 +7,13 @@ from pathlib import Path
 
 import pytest
 
-from portfolio.core.book import Book, fold
+from portfolio.core.book import SINCE_LAYOUT_2, Book, fold
 from portfolio.core.events import Event
 from portfolio.core.ports import RunRecord
 from portfolio.errors import Refused
 from portfolio.store import replay, sqlite
 from portfolio.store.sqlite import SqliteStore
+from tests.full_disk import full_disk
 
 PACKAGE = Path(__file__).resolve().parents[2] / "portfolio"
 
@@ -291,3 +292,48 @@ def test_runs_listed_by_command(store):
     store.append([], run(3, "verify"))
     assert [r.id for r in store.runs("sync")] == ["run-1", "run-2"]
     assert store.runs("verify")[0].summary == {"n": 3}
+
+
+def older(store, monkeypatch, n: int, day: str, **changes) -> None:
+    """A snapshot as a version before the layout number wrote it (today's check of a new one is not that version's)."""
+    state = {k: v for k, v in replay.load(store, "live").snapshot().items() if k not in SINCE_LAYOUT_2} | changes
+    with monkeypatch.context() as m:
+        m.setattr(replay, "check_snapshot", lambda *a, **kw: None)
+        store.append([], run(n), {"day": day, "state": state})
+
+
+def test_a_snapshot_of_an_older_version_still_verifies_and_loads_the_whole_log(store, monkeypatch):
+    """S11-OLD: a record with a split that an older version snapshotted failed verify, and late events missed what it lacked."""
+    seeded(store)
+    store.append([Event("live", "strategy", "2026-01-07", "Split", "ACT-A", {"ticker": "A", "ratio": 2.0}, "STORE_ACTION")], run(3))
+    older(store, monkeypatch, 4, "2026-01-07")
+    assert store.verify().ok
+    full = fold(Book("live", keep_log=True), (e for _, e in store.events("live"))).snapshot()
+    assert full["splits"] and replay.load(store, "live").snapshot() == full
+
+
+def test_a_snapshot_of_an_older_version_that_disagrees_with_the_log_is_still_found(store, monkeypatch):
+    seeded(store)
+    older(store, monkeypatch, 3, "2026-01-06", cash=1.0)
+    assert not store.verify().ok
+
+
+def test_a_backup_that_cannot_be_written_is_an_oserror_and_leaves_the_old_copy(store, tmp_path, monkeypatch):
+    seeded(store)
+    dest = tmp_path / "backups" / "portfolio_2026-01-06.sqlite"
+    store.backup(dest)
+    before = dest.read_bytes()
+    full_disk(monkeypatch, sqlite)
+    with pytest.raises(OSError, match="the backup was not written .*disk is full"):
+        store.backup(dest)
+    assert dest.read_bytes() == before and [p.name for p in dest.parent.iterdir()] == [dest.name]
+
+
+def test_a_missing_record_beside_backups_names_the_newest(store):
+    home = store.path.parent
+    store.backup(home / "backups" / "portfolio_2026-01-05.sqlite")
+    store.close()
+    for f in home.glob("portfolio.sqlite*"):
+        f.unlink()
+    with pytest.raises(ValueError, match="no portfolio record at .*put back the newest good file.*portfolio_2026-01-05"):
+        SqliteStore.open(home, readonly=True)

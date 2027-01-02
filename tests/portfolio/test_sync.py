@@ -614,3 +614,40 @@ def test_a_rerun_refuses_a_fill_the_broker_now_reports_differently(env):
     env.day(MON, FakeBroker(tradebook=[tb("AAA-EQ", "BUY", 10, 100.0, "1")], holdings=[hold("AAA-EQ", 10, 100.0)]))
     with pytest.raises(ValueError, match="already recorded with other values"):
         env.day(MON, FakeBroker(tradebook=[tb("AAA-EQ", "BUY", 10, 101.0, "1")], holdings=[hold("AAA-EQ", 10, 100.0)]), force=True)
+
+
+def valued(env, day: str) -> None:
+    """The Engine's evening: the day's value."""
+    data = {"closes": {}, "positionsValue": 0.0, "nav": 1.0, "flow": 0.0, "twrIndex": 1.0, "cash": 1.0, "benchClose": 1.0, "activeRegime": "BULL", "rung": 0}
+    env.store.append([Event("live", "strategy", day, "Valued", f"VAL-{day}", data, "SIMULATED")], RunRecord(f"risk-{day}", "risk", day, day, "ok", {}))
+
+
+@pytest.mark.parametrize("evenings, named", [((MON,), True), ((MON, TUE), False), ((), False)])
+def test_a_purchase_after_an_evening_the_record_does_not_hold_names_the_evening(env, evenings, named):
+    """S11-AGN-029: the record put back from a backup made before the Engine ran has lost the evening's orders."""
+    env.day(MON, FakeBroker())
+    for day in evenings:
+        valued(env, day)
+    env.day(TUE, FakeBroker())
+    r = env.day(WED, FakeBroker(tradebook=[tb("AAA-EQ", "BUY", 3, 100.0, "1")], holdings=[hold("AAA-EQ", 3, 100.0)]))
+    assert env.book().held("AAA", "own") == 3
+    assert [line.split(":")[0] for line in r.lines if "NO_ENGINE_RUN" in line and "AAA" in line] == ([f"NO_ENGINE_RUN {TUE}"] if named else [])
+
+
+@pytest.mark.parametrize("credited", [True, False])
+def test_a_missed_buy_that_held_the_bonus_shares_too_is_taken_back_after_the_grace(env, credited):
+    """S11-FUL: 3 bought and 10 of a bonus arrived on a day whose tradebook lacked them; the store learnt of the bonus later."""
+    env.cfg["actionGraceDays"] = 3
+    env.intent("AAA", "BUY", 10)
+    env.day(MON, FakeBroker(tradebook=[tb("AAA-EQ", "BUY", 10, 100.0, "1")], holdings=[hold("AAA-EQ", 10, 100.0)]))
+    env.day(TUE, FakeBroker(holdings=[hold("AAA-EQ", 23, 50.0)]))
+    assert env.book().held("AAA") + env.book().held("AAA", "own") == 23
+    env.market.acts.append(split(TUE, 2.0, "Bonus"))
+    left = 23 if credited else 22  # one share off: the gap is not the bonus, so nothing is taken back
+    lines = [env.day(day, FakeBroker(holdings=[hold("AAA-EQ", left, 50.0)])).lines for day in (WED, "2026-09-25", "2026-09-28", "2026-09-29")]
+    b = env.book()
+    assert not any(line.startswith("COUNTED_TWICE") for line in lines[0] + lines[1])  # Angel One may still be late
+    assert any(line.startswith("COUNTED_TWICE AAA:") for line in lines[2]) is credited
+    assert not any(line.startswith("COUNTED_TWICE") for line in lines[3]) and env.store.verify().ok
+    if credited:
+        assert b.held("AAA") + b.held("AAA", "own") == 23 and not any(line.startswith("CREDIT") for line in lines[3])

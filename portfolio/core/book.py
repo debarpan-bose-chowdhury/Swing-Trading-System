@@ -48,6 +48,8 @@ SETTLED_KINDS = ("Dividend", "Split", "Bonus", "Demerger", "Move", "WriteOff", "
 # first, as a SETTLED kind does: the replay of the log then settles in the order the sync did.
 ADJUSTMENT_SOURCES = ("BROKER_AVG", "UNKNOWN", "ESTIMATED")
 LIGHT_KINDS = ("Intent", "Valued")  # dropped by a reversal without a rebuild
+SNAPSHOT_LAYOUT = 2  # 1 (not named in the snapshot) came before, or with only some of, these lists:
+SINCE_LAYOUT_2 = ("layout", "splits", "moves", "oversold", "strategies")
 
 
 @dataclass
@@ -606,7 +608,7 @@ class Book:
         pos = {part: {t: {"qty": p.qty, "avg": p.avg, "opened": p.opened, "entrySource": p.entry_source,
                           "lots": [vars(lot).copy() for lot in p.lots]} for t, p in sorted(pt.positions.items())}
                for part, pt in self.parts.items()}
-        return {"portfolio": self.portfolio, "rounding": str(self.rounding), "cash": self._cash, "startCash": self._start_cash,
+        return {"layout": SNAPSHOT_LAYOUT, "portfolio": self.portfolio, "rounding": str(self.rounding), "cash": self._cash, "startCash": self._start_cash,
                 "positions": pos, "pieces": [vars(pc).copy() for pc in self.pieces],
                 "lastFill": [[t, s, d] for (t, s), d in sorted(self.last_fill.items())], "sellOpened": dict(self.sell_opened),
                 "flows": [list(f) for f in self.flows], "income": [list(i) for i in self.income],

@@ -52,7 +52,7 @@ from portfolio.adapters.angelone import (
 from portfolio.core import instruments
 from portfolio.core.events import Event
 from portfolio.core.ports import EventStore, RunRecord
-from portfolio.core.reconcile import close_expired, credited_as_buy, reconcile, reconcile_contracts
+from portfolio.core.reconcile import close_expired, counted_twice, credited_as_buy, reconcile, reconcile_contracts
 from portfolio.core.routing import split_buy, split_sell
 from portfolio.files import write_text_atomic
 from portfolio.services import exports, inputs
@@ -178,6 +178,20 @@ def _store_actions(market, book, stored: Mapping[str, Event], held: set[str], si
     return out
 
 
+def _counted_twice(book, stored: Mapping[str, Event], waiting: Mapping[str, str], observed, today: str, grace: int) -> list[Event]:
+    """A Reverse of each missed buy that held a split's or bonus's new shares too (reconcile.counted_twice), once their credit is
+    overdue: until then Angel One may only be late. The day's holdings check then books what was really bought."""
+    out = []
+    for t, ex in sorted(waiting.items()):
+        if t not in (observed or {}) or (date.fromisoformat(today) - date.fromisoformat(ex)).days <= grace:
+            continue
+        ratio = next((float(e.get("ratio")) for e in stored.values() if e.kind in ("Split", "Bonus") and e.source == "STORE_ACTION"
+                      and e.get("ticker") == t and e.day == ex and e.key not in book.voided), None)
+        if keys := counted_twice(book, t, ratio, ex, observed[t][0]):
+            out.append(Event(PORTFOLIO, "strategy", today, "Reverse", f"REV-TWICE-{t}-{today}", {"keys": keys, "reason": "counted twice"}, "BROKER_AVG"))
+    return out
+
+
 def _action_waits(market, store: EventStore, today: str, grace: int) -> bool:
     """Whether the store now has a split, bonus or demerger of a held share that the record lacks. The day's sync runs before the evening
     market data update that brings the ex-date's action, and the live run after it would read the lower price as a loss: the next
@@ -208,6 +222,12 @@ def reconciled_before(store: EventStore) -> bool:
 def _days_between(after: str, before: str) -> list[str]:
     start, end = date.fromisoformat(after), date.fromisoformat(before)
     return [(start + timedelta(days=i)).isoformat() for i in range(1, (end - start).days)]
+
+
+def _no_engine_run(book, market, today: str) -> str | None:
+    """The last trading day before today when the record holds earlier days' values of the Engine's runs but not that day's, else None."""
+    last = next((d for d in reversed(_days_between((date.fromisoformat(today) - timedelta(days=15)).isoformat(), today)) if market.is_trading_day(d)), None)
+    return last if last and book.valuations and min(book.valuations) < last and last not in book.valuations else None
 
 
 def synced_ok(store: EventStore, day: str) -> bool:
@@ -422,6 +442,7 @@ def _record(cfg, today, now_hhmm, kind, home, log, report, market, store, charge
         inferred = [x.day for x in stored.values() if x.kind == "Split" and x.source == "BROKER_AVG" and x.key not in book.voided]
         window = max(back(first_reconciled_day(store), 1), min(prev or today, back(today), *map(back, inferred)))  # an inferred split waits
         actions = _store_actions(market, book, stored, held, window, today)
+        actions += _counted_twice(book, stored, awaiting_since(store, today), observed, today, grace)
     book = replay.load(store, PORTFOLIO, then=actions)  # a Reverse of an earlier inferred split replays the whole log
     run = _Run(book, stored, run_id)
     inputs_dir = home / "inputs"
@@ -460,7 +481,9 @@ def _record(cfg, today, now_hhmm, kind, home, log, report, market, store, charge
         run.add(e)
     lines += [f"DEMERGER {e.get('ticker')} {e.day}: its cost is now 1/{float(e.get('ratio')):.3g} of before (from prices; the company's letter gives the"
               " exact split); the new company's shares join your own holdings when Angel One credits them" for e in actions if e.kind == "Demerger"]
-    if any(e.kind == "Reverse" for e in actions):
+    lines += [f"COUNTED_TWICE {e.key.removeprefix('REV-TWICE-')[:-11]}: a missed buy held the new shares of a split or bonus too; it is taken "
+              "back and booked again without them" for e in actions if e.key.startswith("REV-TWICE-")]
+    if any(e.kind == "Reverse" and not e.key.startswith("REV-TWICE-") for e in actions):
         lines.append("STORE_ACTION " + ", ".join(e.get("ticker") for e in actions if e.kind in ("Split", "Bonus") and
                                                   any(r.key == f"REV-{e.key}" for r in actions))
                      + ": the store's split or bonus replaced the one guessed from Angel One's quantity")
@@ -471,7 +494,7 @@ def _record(cfg, today, now_hhmm, kind, home, log, report, market, store, charge
     groups: dict[tuple[str, str, str], list[dict]] = {}
     for f in sorted(fills, key=lambda f: (f["fill_time"] == "", f["fill_time"], f["key"])):  # oldest first (untimed last): they meet the signal first
         groups.setdefault((f["ticker"], f["side"], f.get("exchange", "NSE")), []).append(f)  # charges per exchange: an order goes to one
-    without_signal = set()
+    without_signal, own_fills = set(), set()  # own_fills: the shares traded today and booked, all or some, to the own part
     next_day = market.next_trading_day
     for (ticker, side, _), rows in sorted(groups.items(), key=lambda kv: (kv[0][1] != "BUY", kv[0])):  # buys first, as a session settles
         delivery = instruments.is_delivery(ticker)  # an intraday trade or a contract is always the own part's
@@ -498,6 +521,8 @@ def _record(cfg, today, now_hhmm, kind, home, log, report, market, store, charge
             # NSE delivery fills keep their payload as before (a same-day rerun across this change compares equal)
             extra = {} if (f.get("segment"), f.get("exchange")) in (("DELIVERY", "NSE"), (None, None)) else \
                 {k: f[k] for k in ("exchange", "segment", "expiry") if f.get(k)}
+            if delivery and ticker not in ignore and any(p == "own" for p, _, _ in parts):
+                own_fills.add(ticker)
             for i, (p, n, share) in enumerate(parts):
                 value = n * f["price"]
                 run.add(Event(PORTFOLIO, p, today, "Buy" if side == "BUY" else "Sell", f["key"] if i == 0 else f"{f['key']}-{p.upper()}",
@@ -596,6 +621,9 @@ def _record(cfg, today, now_hhmm, kind, home, log, report, market, store, charge
         log.warning("backup or housekeeping failed: %r", e)
         lines.append("Backup or purge failed; see the log")
 
+    if own_fills and (day := _no_engine_run(run.book, market, today)):
+        lines.append(f"NO_ENGINE_RUN {day}: the record holds no orders of that evening (the Engine did not run, or the record was put back from "
+                     f"an earlier backup), so today's {', '.join(sorted(own_fills))} went to your own part; if it was the strategy's, move it with moves.csv")
     lines += [f"SELL_WITHOUT_SIGNAL {f.split(':', 1)[1]}: a sale with no open sell order, booked from the strategy part"
               for f in sorted(without_signal)]
     lines += [f"FLAG {f}" for f in sorted(set(run.flags))]

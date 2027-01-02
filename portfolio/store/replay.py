@@ -2,14 +2,16 @@
 (store.sqlite.SqliteStore).
 
 A snapshot is the book's state after the portfolio's events up to its seq. Loading starts from the newest snapshot and applies
-the events after it; verify replays the whole log from an empty book and compares the state at every snapshot's seq.
+the events after it; verify replays the whole log from an empty book and compares the state at every snapshot's seq. A snapshot of
+an older layout lacks lists the book keeps now (splits, moves, oversold sales, go-lives), so a load replays the whole log instead and
+verify compares the rest of it.
 """
 
 import json
 from collections.abc import Iterable, Mapping
 from dataclasses import replace
 
-from portfolio.core.book import Book, fold
+from portfolio.core.book import SINCE_LAYOUT_2, SNAPSHOT_LAYOUT, Book, fold
 from portfolio.core.events import Event, canonical
 from portfolio.core.money import Rounding
 from portfolio.core.ports import EventStore
@@ -23,14 +25,15 @@ def state_text(state: Mapping) -> str:
 def load(store: EventStore, portfolio: str, cash: float = 0.0, rounding: Rounding = Rounding.PER_FILL, then: Iterable[Event] = ()) -> Book:
     """The book of portfolio now: its newest snapshot plus the events after it, or the whole log from an empty book (cash and
     rounding are used only when no snapshot exists). Keeps its log, so a later Reverse can rebuild. A Reverse after the snapshot
-    that names an event from before it needs that event in the log, so then the whole log is replayed from an empty book. then:
+    that names an event from before it needs that event in the log, so then the whole log is replayed from an empty book; so it is
+    after a snapshot of an older layout, which lacks what a late event needs. then:
     events about to be applied to the book (a Reverse among them counts too)."""
     then = list(then)
     found = store.latest_snapshot(portfolio)
     if found is not None:
         seq, state = found
         tail = [e for _, e in store.events(portfolio, seq)]
-        if not _reaches_back(tail + then):
+        if state.get("layout") == SNAPSHOT_LAYOUT and not _reaches_back(tail + then):
             return fold(Book.restore(state, keep_log=True), tail)
         cash, rounding = state["startCash"], Rounding(state["rounding"])
     return fold(Book(portfolio, cash, rounding, keep_log=True), (e for _, e in store.events(portfolio)))
@@ -96,6 +99,8 @@ def _compare(book: Book, seq: int, stored: dict) -> tuple[int, str] | None:
     if book.pending:
         book.close_session()
     replayed = json.loads(state_text(book.snapshot()))
+    if "layout" not in stored:  # an older version wrote it, without (all of) these
+        replayed, stored = ({k: v for k, v in s.items() if k not in SINCE_LAYOUT_2} for s in (replayed, stored))
     if replayed == stored:
         return None
     keys = sorted(k for k in set(replayed) | set(stored) if replayed.get(k) != stored.get(k))

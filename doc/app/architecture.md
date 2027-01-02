@@ -58,7 +58,8 @@ simulates the shadow and paper fills (`portfolio.services.simulate`, asked throu
 
 - **The day is a pipeline with recorded state, not a loop.** Each stage is idempotent for its `asOf` (a signal file is written once;
   `--force` supersedes), retried by the scheduler's hourly repeats until the window's end (`app/core/window.py`). Crash-only: a run
-  that dies leaves what it wrote and the next try does the rest (`finished_<asOf>.json` says the day is whole).
+  that dies leaves what it wrote and the next try does the rest (`finished_<asOf>.json` says the day is whole). A finished day
+  is run again when the portfolio record lacks its NAV row (the record was put back from an earlier backup).
 - **Ports and adapters.** `core/` is pure; `services/` is the day; `adapters/` is the way out to each layer's API, the strategy's
   process, the page, the mail and the scheduler (as NautilusTrader's kernel and LEAN's handlers separate the engine from its data,
   brokerage and results; Freqtrade's worker loop is the opposite we avoid: one process that holds everything).

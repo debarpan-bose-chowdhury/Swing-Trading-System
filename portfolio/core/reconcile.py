@@ -20,7 +20,8 @@ Quantities decide, over both parts together. A gap is one of:
     knew of the action can have been booked as a missed buy (`credited_as_buy`): the sync reverses that one when the action arrives.
   - CREDIT_OVERDUE: the same gap, older than `grace_days`. Still nothing booked (the shares are owed, not sold); the ticker is
     held back and the sync is partial, for Deba to ask Angel One. Only while the credit was never seen: the last sync waited
-    for it, or no sync has run since the ex-date. After a sync that found the shares credited, the gap is a trade.
+    for it, or no sync has run since the ex-date. After a sync that found the shares credited, the gap is a trade. When a missed
+    buy since the ex-date is larger than the new shares, it held them (`counted_twice`): the sync reverses it and books the rest.
   - AWAITING_STORE: the broker shows a new quantity at the same holding value (within `tol`), and the store has no action
     for it. Nothing is booked for `grace_days` from the first sync that saw it (the store usually catches up and its action
     settles the gap).
@@ -84,6 +85,20 @@ def credited_as_buy(book: Book, ticker: str, ratio: float | None, ex_date: str |
         if ex_date is not None and day >= ex_date and key.startswith(f"ADJ-{day}-{ticker}-BROKER_AVG-"):
             found.setdefault(day, {})[key] = found.get(day, {}).get(key, 0) + qty
     return next((list(keys) for keys in found.values() if sum(keys.values()) == owed(book, ticker, ratio, ex_date)), [])
+
+
+def counted_twice(book: Book, ticker: str, ratio: float | None, ex_date: str, broker_qty: int) -> list[str]:
+    """The keys of one day's missed buys that held the new shares of a split or bonus next to a real purchase: the record then counts
+    those shares twice, and the gap to the broker is exactly them. Only while every share of them is still held ([] otherwise)."""
+    n = owed(book, ticker, ratio, ex_date)
+    if n <= 0 or _held(book, ticker)[0] - broker_qty != n or any(pc.ticker == ticker and pc.sell_day >= ex_date for pc in book.pieces):
+        return []
+    found: dict[str, dict[str, int]] = {}
+    for part in book.parts:
+        for lot in p.lots if (p := book.position(ticker, part)) else ():
+            if lot.acquired >= ex_date and lot.lot_id.startswith(f"ADJ-{lot.acquired}-{ticker}-BROKER_AVG-"):
+                found.setdefault(lot.acquired, {})[lot.lot_id] = lot.qty
+    return next((list(keys) for _, keys in sorted(found.items()) if sum(keys.values()) > n), [])
 
 
 def _value_kept(bq: int, ba: float, oq: int, oa: float, tol: float) -> bool:
