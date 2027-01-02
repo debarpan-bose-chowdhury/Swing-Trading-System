@@ -342,24 +342,20 @@ class RiskStore:
         return AcceptedVersion(no, sha, account_text, MappingProxyType(values), at)
 
     def backup(self, today: str) -> Path:
-        """A consistent copy of the record at <home>/backups/risk_<today>.sqlite (SQLite's online backup, owner-only), written beside it
-        then moved in place, so one that fails (a full disk) leaves the old copies as they were; then copies older than BACKUP_DAYS
-        removed, the newest always kept. Returns the copy's path."""
+        """A consistent copy of the record at <home>/backups/risk_<today>.sqlite (SQLite's online backup, owner-only), written in one
+        transaction, so one that fails (a full disk) leaves the old copies as they were and no empty file; then copies older than
+        BACKUP_DAYS removed, the newest always kept. Returns the copy's path."""
         folder = self.path.parent / BACKUPS
         folder.mkdir(mode=0o700, exist_ok=True)
         dest = folder / f"risk_{today}.sqlite"
-        tmp = dest.with_name(dest.name + ".tmp")
-        tmp.unlink(missing_ok=True)
-        target = sqlite3.connect(tmp)
+        target = sqlite3.connect(dest)
         try:
-            os.chmod(tmp, 0o600)
+            os.chmod(dest, 0o600)
             self._con.backup(target)
-        except BaseException:
+        finally:
             target.close()
-            tmp.unlink(missing_ok=True)
-            raise
-        target.close()
-        os.replace(tmp, dest)
+            if not dest.stat().st_size:
+                dest.unlink()
         keep = (datetime.fromisoformat(today) - timedelta(days=BACKUP_DAYS)).date().isoformat()
         for old in sorted(folder.glob("risk_*.sqlite"))[:-1]:
             if old.stem.removeprefix("risk_") < keep:
