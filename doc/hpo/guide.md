@@ -335,6 +335,11 @@ Sharpe check uses its count. It only grows.
   uv run --project hpo python -m hpo.run seed-ledger
   ```
 
+The four strategies of the January 2027 search (`dual_horizon_momentum`, `residual_momentum`, `trend_breakout`,
+`lowvol_momentum`) each carry `momentum_rotation`'s tries and one another's (Deba, 2 Jan 2027: "Count all tries"), so each new
+design faces a stricter deflated Sharpe check. A copy holds only the tries made by then: run `seed-ledger` again before each
+of their studies.
+
 What counts as a distinct try: the run's label, the strategy's settings after the try's values are applied, the cost model
 and the account file's SHA-256. A universe or write-off overlay (`backtest/config/compare/*`) doesn't make a new try. A cost
 change under `costs` (like `half_slippage.json`) does: it is another look at the strategy, and counting more only makes the

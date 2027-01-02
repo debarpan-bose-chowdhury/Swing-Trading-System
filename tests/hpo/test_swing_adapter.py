@@ -144,8 +144,17 @@ def test_try_key_is_canonical():
 def test_momentum_rotation_carries_the_old_names_tries_and_is_not_seeded_twice():
     """momentum_rotation counts the tries of live_rules and simple (the names it replaced); its hand-run designs are among them,
     so seeds() gives none for it."""
-    assert ENGINE.carried_over() == {STRATEGY: ["live_rules", "simple"]}
+    assert ENGINE.carried_over()[STRATEGY] == ["live_rules", "simple"]
     assert ENGINE.seeds() == []
+
+
+def test_the_search_s_strategies_carry_momentum_rotation_s_tries_and_each_other_s():
+    """Every attempt of the Jan 2027 search counts in every later one's deflated Sharpe (Deba, Jan 2: count all tries)."""
+    new = {"dual_horizon_momentum", "residual_momentum", "trend_breakout", "lowvol_momentum"}
+    carried = ENGINE.carried_over()
+    assert set(carried) == new | {STRATEGY}
+    for name in new:
+        assert set(carried[name]) == (new | {STRATEGY}) - {name} and len(carried[name]) == len(new)
 
 
 @pytest.fixture

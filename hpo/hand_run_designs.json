@@ -1,9 +1,33 @@
 {
-  "_note": "The designs already run by hand on this data (each a stack of backtest overlays; [] is backtest.json alone), and the names whose lifetime tries a strategy carries: momentum_rotation replaced live_rules and simple, and counts all their tries (Deba, Dec 23: one count for the strategy). python -m hpo.run seed-ledger copies the carried tries and seeds the designs of any strategy that carries none.",
+  "_note": "The designs already run by hand on this data (each a stack of backtest overlays; [] is backtest.json alone), and the names whose lifetime tries a strategy carries: momentum_rotation replaced live_rules and simple, and counts all their tries (Deba, Dec 23: one count for the strategy). The four strategies of the Jan 2027 search each carry momentum_rotation's tries and one another's (Deba, Jan 2: count all tries); run seed-ledger again before each of their studies, since a copy holds only the tries made by then. python -m hpo.run seed-ledger copies the carried tries and seeds the designs of any strategy that carries none.",
   "carriedOver": {
     "momentum_rotation": [
       "live_rules",
       "simple"
+    ],
+    "dual_horizon_momentum": [
+      "momentum_rotation",
+      "residual_momentum",
+      "trend_breakout",
+      "lowvol_momentum"
+    ],
+    "residual_momentum": [
+      "momentum_rotation",
+      "dual_horizon_momentum",
+      "trend_breakout",
+      "lowvol_momentum"
+    ],
+    "trend_breakout": [
+      "momentum_rotation",
+      "dual_horizon_momentum",
+      "residual_momentum",
+      "lowvol_momentum"
+    ],
+    "lowvol_momentum": [
+      "momentum_rotation",
+      "dual_horizon_momentum",
+      "residual_momentum",
+      "trend_breakout"
     ]
   },
   "designs": [
