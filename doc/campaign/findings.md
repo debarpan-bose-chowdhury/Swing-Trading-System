@@ -272,6 +272,16 @@ its kit also waits for the killed program to end.
 
 Left as it is: if the guessed ratio and the real one differ and shares were sold in between, the sync can still stop (as in suite 10).
 
+## Suite 12 (in work; its defects are discussed before any fix)
+
+Found beside the suite, by the backtest of `momentum_rotation` on `regime_weekly` (18 July 2008 to 10 December 2024), not fixed:
+
+| Source | What was wrong |
+|---|---|
+| Backtest, 2018-03-06 on | The cushion drawdown rule can stop all buying without locking. At a 28.0% drawdown (limit 30%) the cap was 9.1%, so every buy was below the smallest new order (3% of NAV). With nothing held the NAV can't move, so the cap stays there for good; a restart needs a lock, which needs a cap of exactly 0, and nothing names the state. |
+
+Proposal to discuss: a cap too small for any new order, with nothing held, counts as locked and is named, so `restartFrom` (and the backtest's restart) applies.
+
 ## Checks with no finding
 
 - All 11 locks: every package comes from PyPI, every file has a hash, and `uv lock --check` passes for each.
