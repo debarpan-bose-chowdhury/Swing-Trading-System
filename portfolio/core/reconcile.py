@@ -21,7 +21,8 @@ Quantities decide, over both parts together. A gap is one of:
   - CREDIT_OVERDUE: the same gap, older than `grace_days`. Still nothing booked (the shares are owed, not sold); the ticker is
     held back and the sync is partial, for Deba to ask Angel One. Only while the credit was never seen: the last sync waited
     for it, or no sync has run since the ex-date. After a sync that found the shares credited, the gap is a trade. When a missed
-    buy since the ex-date is larger than the new shares, it held them (`counted_twice`): the sync reverses it and books the rest.
+    buy was booked since the ex-date, it held them (`counted_twice`): the sync reverses it and books what is left, a buy or a sale.
+    When the broker's average shows the credit though the gap is the new shares (`credit_shows`), as many were sold unseen: a MISSED_SELL.
   - AWAITING_STORE: the broker shows a new quantity at the same holding value (within `tol`), and the store has no action
     for it. Nothing is booked for `grace_days` from the first sync that saw it (the store usually catches up and its action
     settles the gap).
@@ -87,18 +88,38 @@ def credited_as_buy(book: Book, ticker: str, ratio: float | None, ex_date: str |
     return next((list(keys) for keys in found.values() if sum(keys.values()) == owed(book, ticker, ratio, ex_date)), [])
 
 
-def counted_twice(book: Book, ticker: str, ratio: float | None, ex_date: str, broker_qty: int) -> list[str]:
-    """The keys of one day's missed buys that held the new shares of a split or bonus next to a real purchase: the record then counts
-    those shares twice, and the gap to the broker is exactly them. Only while every share of them is still held ([] otherwise)."""
+def _guessed(lot, ticker: str, ex_date: str) -> bool:
+    """Whether lot is a missed buy booked since ex_date: its price is worked out from the broker's figures, not known."""
+    return lot.acquired >= ex_date and lot.lot_id.startswith(f"ADJ-{lot.acquired}-{ticker}-BROKER_AVG-")
+
+
+def credit_shows(book: Book, ticker: str, ratio: float | None, ex_date: str | None, broker_avg: float) -> bool:
+    """Whether the broker's average price already has the new shares of a split or bonus of ratio in it: nearer to the record's, which
+    has them, than to ratio times it, the average without them. The record's is that of its known shares (a guessed price would
+    only mirror the broker's); False when it has none."""
+    lots = [lot for part in book.parts if (p := book.position(ticker, part)) for lot in p.lots if ex_date and not _guessed(lot, ticker, ex_date)]
+    cost = sum(lot.qty * lot.price for lot in lots)
+    if not ratio or ratio <= 0 or cost <= 0 or broker_avg <= 0:
+        return False
+    avg = cost / sum(lot.qty for lot in lots)
+    return abs(math.log(broker_avg / avg)) < abs(math.log(broker_avg / (avg * ratio)))
+
+
+def counted_twice(book: Book, ticker: str, ratio: float | None, ex_date: str, broker_qty: int, broker_avg: float) -> list[str]:
+    """The keys of one day's missed buys whose quantity was the broker's with the new shares of a split or bonus already in it, next to
+    trades nobody saw (a purchase makes it more than the new shares, a sale less): the record then counts those shares twice, and the
+    gap to the broker is exactly them. Only when the broker's average shows the credit (else it is late), every share of them is still
+    held and no price of theirs was typed in ([] otherwise)."""
     n = owed(book, ticker, ratio, ex_date)
-    if n <= 0 or _held(book, ticker)[0] - broker_qty != n or any(pc.ticker == ticker and pc.sell_day >= ex_date for pc in book.pieces):
+    if n <= 0 or _held(book, ticker)[0] - broker_qty != n or not credit_shows(book, ticker, ratio, ex_date, broker_avg):
         return []
-    found: dict[str, dict[str, int]] = {}
+    taken = {pc.lot_id for pc in book.pieces} | book.corrected  # sold since, or confirmed by the owner's price
+    found: dict[str, list[str]] = {}
     for part in book.parts:
         for lot in p.lots if (p := book.position(ticker, part)) else ():
-            if lot.acquired >= ex_date and lot.lot_id.startswith(f"ADJ-{lot.acquired}-{ticker}-BROKER_AVG-"):
-                found.setdefault(lot.acquired, {})[lot.lot_id] = lot.qty
-    return next((list(keys) for _, keys in sorted(found.items()) if sum(keys.values()) > n), [])
+            if _guessed(lot, ticker, ex_date):
+                found.setdefault(lot.acquired, []).append(lot.lot_id)
+    return next((keys for _, keys in sorted(found.items()) if not taken & set(keys)), [])
 
 
 def _value_kept(bq: int, ba: float, oq: int, oa: float, tol: float) -> bool:
@@ -144,7 +165,8 @@ def reconcile(book: Book, observed: Mapping[str, tuple[int, float]], day: str, r
         ratio, ex = actions.get(t, (None, None))
         recent = ex is not None and _days(ex, day) <= grace_days
         uncredited = explained(bq, oq, ratio) or (bq - oq == owed(book, t, ratio, ex) and not credited_as_buy(book, t, ratio, ex))
-        if uncredited and (recent or t in since_of or (synced is not None and synced < ex)):
+        sold_unseen = uncredited and not recent and oq < bq and credit_shows(book, t, ratio, ex, oa)
+        if uncredited and not sold_unseen and (recent or t in since_of or (synced is not None and synced < ex)):
             waiting[t] = ex
             if recent:
                 lines.append(f"AWAITING_CREDIT {t}: book {bq}, broker {oq}: the split or bonus of {ex} is in the record and Angel One "
@@ -154,7 +176,7 @@ def reconcile(book: Book, observed: Mapping[str, tuple[int, float]], day: str, r
                 lines.append(f"CREDIT_OVERDUE {t}: book {bq}, broker {oq}: the split or bonus of {ex} is still not credited after "
                              f"{grace_days} days; nothing booked; ask Angel One")
             continue
-        if _value_kept(bq, ba, oq, oa, tol):
+        if not sold_unseen and _value_kept(bq, ba, oq, oa, tol):
             since = since_of.get(t, day)
             if _days(since, day) < grace_days:
                 waiting[t] = since

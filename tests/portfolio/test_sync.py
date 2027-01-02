@@ -76,6 +76,9 @@ class FakeMarket:
     def is_special_day(self, day):
         return day in self.special
 
+    def stored_through(self):
+        return max((d for _, d in self.closes_by), default=None)
+
     def symbols(self):
         return frozenset({"AAA", "BBB", "CCC", "BAJAJ-AUTO"})
 
@@ -651,3 +654,61 @@ def test_a_missed_buy_that_held_the_bonus_shares_too_is_taken_back_after_the_gra
     assert not any(line.startswith("COUNTED_TWICE") for line in lines[3]) and env.store.verify().ok
     if credited:
         assert b.held("AAA") + b.held("AAA", "own") == 23 and not any(line.startswith("CREDIT") for line in lines[3])
+
+
+def test_shares_sold_unseen_before_a_split_leave_the_brokers_count_after_the_grace(env):
+    """S12-MIS-007: 10 held, 4 sold unseen and the rest split 1:5; the 30 seen looked like 20 bought, and the split counted them again."""
+    env.cfg["actionGraceDays"] = 3
+    env.intent("AAA", "BUY", 10)
+    env.day(MON, FakeBroker(tradebook=[tb("AAA-EQ", "BUY", 10, 100.0, "1")], holdings=[hold("AAA-EQ", 10, 100.0)]))
+    env.day(TUE, FakeBroker(holdings=[hold("AAA-EQ", 30, 20.0)]))
+    env.market.acts.append(split(TUE, 5.0))
+    lines = [env.day(day, FakeBroker(holdings=[hold("AAA-EQ", 30, 20.0)])).lines for day in (WED, "2026-09-25", "2026-09-28", "2026-09-29")]
+    b = env.book()
+    assert b.held("AAA") + b.held("AAA", "own") == 30 and env.store.verify().ok
+    assert [x.split(":")[0] for x in lines[2] if "AAA" in x][:2] == ["COUNTED_TWICE AAA", "MISSED_SELL AAA"]
+    assert not any("CREDIT" in x or "COUNTED" in x for x in lines[3])
+
+
+def test_a_purchase_nobody_saw_is_kept_while_the_new_shares_are_really_missing(env):
+    env.cfg["actionGraceDays"] = 3
+    env.intent("AAA", "BUY", 10)
+    env.day(MON, FakeBroker(tradebook=[tb("AAA-EQ", "BUY", 10, 100.0, "1")], holdings=[hold("AAA-EQ", 10, 100.0)]))
+    env.day(TUE, FakeBroker(holdings=[hold("AAA-EQ", 13, 88.5)]))  # 3 more at 50, the split's 10 not credited
+    env.market.acts.append(split(TUE))
+    for day in (WED, "2026-09-25", "2026-09-28"):
+        lines = env.day(day, FakeBroker(holdings=[hold("AAA-EQ", 13, 88.5)])).lines
+    assert any(x.startswith("CREDIT_OVERDUE AAA: book 23, broker 13") for x in lines)
+
+
+def test_an_old_split_learned_late_takes_back_the_buy_guessed_from_its_shares_at_once(env):
+    """S12-MIS-073: 2 more bought and a 1:5 split in a month away; the first sync back guessed 50 bought, the store told of the split later."""
+    env.intent("AAA", "BUY", 10)
+    env.market.closes_by[("AAA", MON)] = 100.0
+    env.day(MON, FakeBroker(tradebook=[tb("AAA-EQ", "BUY", 10, 100.0, "1")], holdings=[hold("AAA-EQ", 10, 100.0)]))
+    env.day("2026-10-26", FakeBroker(holdings=[hold("AAA-EQ", 60, 20.0)]))
+    env.market.acts.append(split("2026-10-01", 5.0))
+    env.market.closes_by[("AAA", "2026-10-26")] = 20.0
+    lines = env.day("2026-10-27", FakeBroker(holdings=[hold("AAA-EQ", 60, 20.0)])).lines
+    b = env.book()
+    assert [x.split(":")[0] for x in lines if "AAA" in x][:2] == ["COUNTED_TWICE AAA", "MISSED_BUY AAA"] and env.store.verify().ok
+    assert sorted(lot.qty for part in b.parts if (p := b.position("AAA", part)) for lot in p.lots) == [10, 50]
+
+
+@pytest.mark.parametrize("kind", ["Dividend", "Bonus"])
+def test_the_store_catching_up_after_the_first_sync_back_still_brings_an_old_action(env, kind):
+    """S12-MIS-080, 081: away for a month; the sync ran first, and the next one looked back only the grace."""
+    day, first, second = "2026-10-01", "2026-10-26", "2026-10-27"
+    env.intent("AAA", "BUY", 10)
+    env.market.closes_by[("AAA", MON)] = 100.0
+    env.day(MON, FakeBroker(tradebook=[tb("AAA-EQ", "BUY", 10, 100.0, "1")], holdings=[hold("AAA-EQ", 10, 100.0)]))
+    now = hold("AAA-EQ", 10, 100.0) if kind == "Dividend" else hold("AAA-EQ", 20, 50.0)
+    env.day(first, FakeBroker(holdings=[now]))
+    facts = {"perShare": 2.0} if kind == "Dividend" else {"ratio": 2.0}
+    act = Event("live", "strategy", day, kind, f"ACT-AAA-{day}-{kind.lower()}", {"ticker": "AAA", **facts}, "STORE_ACTION")
+    env.market.acts.append(act)
+    env.market.closes_by[("AAA", first)] = 100.0
+    env.day(second, FakeBroker(holdings=[now]))
+    b = env.book()
+    assert act.key in {e.key for _, e in env.store.events("live")} and b.held("AAA") == (10 if kind == "Dividend" else 20)
+    assert [e for _, e in env.store.events("live") if e.source == "BROKER_AVG"] == []

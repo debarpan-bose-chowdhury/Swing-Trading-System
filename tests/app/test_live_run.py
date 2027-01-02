@@ -890,11 +890,13 @@ class Paper(LiveEnv):
 def test_the_digest_lists_a_sell_merged_into_a_risk_sell():
     sig = {"verdicts": [{"ticker": "AAA", "side": "SELL", "status": "RISK_SELL", "rule": "RISK_DRAWDOWN", "qtyIn": 1500, "qtyOut": 1500},
                         {"ticker": "AAA", "side": "SELL", "status": "MERGED", "rule": "MERGED_INTO_RISK_SELL", "qtyIn": 1000, "qtyOut": 0}],
-           "limits": {"tradingState": "active", "investedCapPct": 0.5}, "account": {"version": 3}, "ladder": {"maxInvestedPct": 0.5},
+           "limits": {"tradingState": "active", "investedCapPct": 0.5}, "account": {"version": 3}, "ladder": {"maxInvestedPct": 0.5, "flatLocked": False},
            "exposure": {"heatPct": 0.04}, "riskSells": [{"ticker": "AAA", "qty": 1500, "reason": "RISK_DRAWDOWN"}]}
     lines = run.review_lines(sig)
     assert lines[0].startswith("Risk review (account v3, active): MERGED 1, RISK_SELL 1;")
     assert lines[2] == "Refused, trimmed or merged: AAA SELL MERGED MERGED_INTO_RISK_SELL 1000->0"
+    locked = sig | {"ladder": {"maxInvestedPct": 0.0, "flatLocked": True}, "limits": sig["limits"] | {"drawdown": {"lockedSince": "2026-09-25"}}}
+    assert run.review_lines(locked)[1].startswith("DRAWDOWN_LOCKED since 2026-09-25: ") and not any("DRAWDOWN_LOCKED" in x for x in lines)
 
 
 def test_the_strategy_lines_say_what_the_session_did():

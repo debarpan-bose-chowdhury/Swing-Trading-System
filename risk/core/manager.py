@@ -75,7 +75,7 @@ class Review:
 
 def caps(account: Account, facts: Facts) -> Caps:
     """The session's caps from the whole TWR series: the drawdown rule replayed and the volatility cap of its last window."""
-    return Caps(replay_drawdown(account.drawdown, facts.twr, set(facts.rebalance_days)),
+    return Caps(replay_drawdown(account.drawdown, facts.twr, set(facts.rebalance_days), account.min_order["newPctOfNav"]),
                 volatility_cap(account.vol_target_pct, account.vol_window_days, facts.twr), _last_day(facts))
 
 

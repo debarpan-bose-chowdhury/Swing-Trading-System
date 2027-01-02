@@ -336,6 +336,10 @@ def test_show_limits_refuses_an_unknown_portfolio_or_nothing_accepted(home, env,
     assert cli.main(["show-limits", "--portfolio", "momentum"], env=env) == 1
     err = capsys.readouterr().err
     assert "momentum" in err and "live, simple" in err
+    (home / "risk.sqlite").rename(home / "gone.sqlite")  # S12-REP-078: the record lost, its backups there
+    assert cli.main(["show-limits"], env=env) == 1
+    err = capsys.readouterr().err
+    assert "to restore the newest backup (risk_" in err and "Traceback" not in err
 
 
 def test_no_command_is_a_usage_error(env, capsys):

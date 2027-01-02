@@ -29,17 +29,21 @@ grace of `actionGraceDays` (default 10 calendar days):
 | State | When | What the sync does |
 |---|---|---|
 | `AWAITING_CREDIT` | the record holds the store's newest split or bonus for the ticker, Angel One shows the quantity before it or is short by exactly the new shares (1 Jan 2027: shares traded since the ex-date no longer hide the wait), ex-date within the grace | nothing: the record is right and the broker is late |
-| `CREDIT_OVERDUE` | the same, past the grace (never inferred: a recorded action explains the gap) | nothing booked (the shares are owed, not sold); the ticker is held back and the sync is partial, for Deba to ask Angel One. Only while no sync has seen the shares credited (the last sync waited for them, or none has run since the ex-date); after one has, the gap is a trade (29 Dec 2026: a sale missed years after a bonus was held back as a credit). When one missed buy since the ex-date held the new shares too, it is taken back and the rest booked again (`COUNTED_TWICE`, 2 Jan 2027) |
+| `CREDIT_OVERDUE` | the same, past the grace (never inferred: a recorded action explains the gap) | nothing booked (the shares are owed, not sold); the ticker is held back and the sync is partial, for Deba to ask Angel One. Only while no sync has seen the shares credited (the last sync waited for them, or none has run since the ex-date); after one has, the gap is a trade (29 Dec 2026: a sale missed years after a bonus was held back as a credit). When Angel One's average price shows the credit (nearer the record's average than the one before the action, guessed shares left out), the new shares are there and trades nobody saw hide them: a missed buy since the ex-date is taken back and what is left booked again, a buy or a sale (`COUNTED_TWICE`), and without one the gap is a `MISSED_SELL`; an action the store brings only after its grace settles this way at once (2 Jan 2027) |
 | `AWAITING_STORE` | Angel One shows a new quantity at the same holding value (within 1%) and the store has no action | nothing, for the grace counted from the first sync that saw it |
 | `INFERRED_SPLIT` | the store still has nothing after the grace | a `Split` sourced `BROKER_AVG`, dated the day the gap was first seen, at the ratio the broker's quantity gives the shares held before that day; when no ratio fits (the shares bought since leave none), the gap is a trade (MISSED_BUY or MISSED_SELL) |
 
 Every sync asks the store for the held tickers' actions over a window that starts the grace before today (or before an
-inferred split, or at the last sync when that is earlier), never before the day before the first reconciled day, so an
+inferred split, or at the last sync, or at the newest session the store had at the last sync (`storedThrough` in the run's row),
+whichever is earliest), never before the day before the first reconciled day, so an
 action the store learns late is still booked, once, by its key. The first sync books the seeded tickers' actions whose ex-date
 is that day itself: the seed is what was held before that day, and the depository credits a split or bonus days after its
 ex-date, so the seed cannot already show it. A split or bonus is skipped when no lot of the ticker was bought before its
 ex-date (a holding the seed left out is booked on the go-live day itself): it would scale nothing, and reconcile must not
 wait for a credit it cannot explain; such a gap goes the AWAITING_STORE way.
+
+The store's own day counts because the first sync after an absence can run before the market data has caught up: the next sync would
+otherwise look back only the grace, lose an older dividend without a word and book an older bonus as a guessed split (2 Jan 2027).
 
 Two edges are left to `INFERRED_SPLIT`: a split or bonus with an ex-date a day or two before go-live that the depository
 credits after it (the seed shows the old count, the window never reaches the ex-date, so the store's own action never

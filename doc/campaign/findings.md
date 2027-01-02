@@ -272,6 +272,17 @@ its kit also waits for the killed program to end.
 
 Left as it is: if the guessed ratio and the real one differ and shares were sold in between, the sync can still stop (as in suite 10).
 
+## Suite 12 (run on Beast 2027-01-02: 500 cases, 487 passed, 13 failed cases, 3 defects, and 1 found by a backtest)
+
+Angle: the computer was off, late, or asked twice. All four are fixed.
+
+| Case | What is wrong |
+|---|---|
+| S12-MIS-007, 017, 018, 021, 031, 032, 033, 035, 049, S12-REP-068 | Shares traded unseen in a stock that also splits or gives a bonus around then: the new shares are counted twice, `CREDIT_OVERDUE` stays and the share count never comes right. |
+| S12-MIS-080, 081 | After an absence, a first sync that runs before the market data has caught up: the next one looks back only `actionGraceDays`, so an older dividend is never booked and nothing says so, and an older bonus is booked as a guessed split with the old purchase dates. |
+| S12-REP-078 | `show-limits` without a risk record does not name the newest backup. |
+| Backtest of `momentum_rotation` on `regime_weekly`, from 2018-03-06 | The cushion drawdown rule can stop all buying without locking. At a 28.0% drawdown (limit 30%) the cap was 9.1%, so every buy was below the smallest new order (3% of NAV). With nothing held the NAV can't move, so the cap stays there; a restart needs a lock, which needs a cap of exactly 0, and nothing names the state. |
+
 ## Checks with no finding
 
 - All 11 locks: every package comes from PyPI, every file has a hash, and `uv lock --check` passes for each.

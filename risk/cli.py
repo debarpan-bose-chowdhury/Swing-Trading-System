@@ -261,7 +261,7 @@ def _do_not_trade_line(symbols: Sequence[str]) -> str:
 def cmd_show_limits(args: argparse.Namespace, home: Path, now: datetime) -> int:
     last = last_accepted(home)
     if last is None:
-        raise NotAccepted("nothing accepted yet: run python -m risk accept")
+        raise NotAccepted("\n".join(["no risk record here", *hint]) if (hint := _restore_hint(home)) else "nothing accepted yet: run python -m risk accept")
     a = last.account
     names = [LIVE, *(p.label for p in a.paper)]
     if args.portfolio not in names:

@@ -153,6 +153,9 @@ class Market:
     def is_special_day(self, day):
         return False
 
+    def stored_through(self):
+        return None
+
     def next_trading_day(self, day):
         return (date.fromisoformat(day) + timedelta(days=1)).isoformat()
 

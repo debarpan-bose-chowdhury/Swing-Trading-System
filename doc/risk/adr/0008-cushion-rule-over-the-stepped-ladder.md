@@ -27,6 +27,10 @@ the NAV above its 20-day low, manual restart from flat) was rechecked:
 
 - Default `drawdown.kind: "cushion"`: invested cap = min(1, m × (NAV − (1 − maxDrawdownPct) × peak) ÷ NAV) on the time-weighted
   index; 100% at a new high; 0% at the floor locks the account flat until a manual `restartFrom` after the lock.
+- 2 Jan 2027: a cap under four smallest orders (4 × `minOrder.newPctOfNav`) on an index that has not moved for 20 sessions locks too. The
+  backtest of `regime_weekly` stopped buying in March 2018 at a 28% drawdown: the 9% cap left every order under the minimum, so the
+  index, and with it the cap, never moved again, and a restart needs a lock. Under so low a cap a strategy that is in cash by its own
+  choice for 20 sessions locks as well: the owner is told and decides.
 - An optional volatility cap (`volatilityCap.targetPct`, off by default): target ÷ realised yearly volatility.
 - The invested cap is the lowest of `maxInvestedPct`, the drawdown cap and the volatility cap.
 - The numbers are Deba's, in account.json (the default copy: 30% and 3.33). The stepped ladder stays as `drawdown.kind: "steps"`
@@ -35,6 +39,6 @@ the NAV above its 20-day low, manual restart from flat) was rechecked:
 
 ## Consequences
 
-- The cap moves daily with the index, so the account re-risks as it recovers, with no waiting rule to get stuck on.
+- The cap moves daily with the index, so the account re-risks as it recovers, with no waiting rule to get stuck on (but see the decision of 2 Jan 2027).
 - m × maxDrawdownPct at or below 1 cuts from the first dip; above 1 leaves room (guide §5).
 - Results move: the golden runs were re-baselined, and `simple` now runs under the cap it used to switch off.
