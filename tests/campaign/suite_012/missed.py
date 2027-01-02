@@ -38,7 +38,7 @@ def twin(g, off, story, days=9, **k):
     """The same days lived twice, with the computer off and with it on: what the owner sees of the record."""
     seed, out = g.random(), []
     for o in (off, ()):
-        w = Away(random.Random(seed), o, **k); w.quiet = set(off)
+        w = Away(random.Random(seed), o, **k); w.quiet = set(off); w.busy = lambda t: t == "AAA"  # the action's share is not traded, so both worlds trade alike
         try:
             w.trade("AAA", "BUY", 100); w.trade("BBB", "BUY", 200, False); w.sync(); w.night()
             for i in range(days): story(w, i); w.night()

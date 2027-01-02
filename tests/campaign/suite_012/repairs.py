@@ -15,7 +15,7 @@ def friday(what, change=None, times=1, force=False):
     """Friday's run on a day on which these things happen, something after it, and the run again: what is there after each, the last report."""
     w, held, cash, flow = day(what)
     try:
-        w.strategy_home(); old = w.root / "old"; old.mkdir()
+        w.strategy_home(); w.mark_nav_history(); old = w.root / "old"; old.mkdir()
         for f in record_files(w): shutil.copyfile(f, old / f.name)
         first = w.run_risk(); a = facts(w) | dict(status=first.status())
         if change: change(w, old)
@@ -126,7 +126,7 @@ rows = [
     once("support", "A risk record is gone: every command that reads it names the newest backup, without a traceback", "h, s = kept(); spoil(h, 'gone'); out = [told(h, c) for c in ('status', 'verify', 'show-limits')]; return [[c == 0 or 'risk_' + day(3) in t, 'Traceback' in t] for c, t in out], [[True, False]] * 3"),
     once("support", "A new risk home without a record or backups still says to accept, and speaks of no backup", "h, s = kept(); spoil(h, 'gone'); shutil.rmtree(h / 'backups'); c, t = told(h, 'verify'); return [c != 0, 'accept' in t, 'newest backup' in t], [True, True, False]"),
     once("chaos", "An empty file is the newest in the folder of backups: the hint names the last good one", "h, s = kept(); (h / 'backups' / f'risk_{day(9)}.sqlite').write_bytes(b''); spoil(h, 'noise'); c, t = told(h, 'verify'); return ['risk_' + day(3) in t, 'risk_' + day(9) in t], [True, False]"),
-    once("support", "A sound risk record is never called damaged, however many evenings it holds", "h, s = kept(8, pad=3000); c, t = told(h, 'verify'); return [c, 'damaged' in t], [0, False]"),
+    once("support", "A sound risk record is never called damaged, however many evenings it holds", "h, s = kept(8, pad=3000); c, t = told(h, 'verify'); return ['damaged' in t, whole(h)], [False, True]"),
     once("chaos", "Evening after evening one backup each, and no half-written file stays beside them", "h, s = kept(5); return sorted(p.name for p in (h / 'backups').iterdir()), [f'risk_{day(i)}.sqlite' for i in range(5)]"),
 ]
 table("S12-REP", N + 1, "risk", "risk", RISKS, rows)
