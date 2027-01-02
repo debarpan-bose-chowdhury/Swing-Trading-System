@@ -11,6 +11,7 @@ from datetime import datetime
 from app.cli import Gate
 from app.services import evaluate
 from app.services.common import Report
+from strategy_sdk.api import StateInvalid
 from tests.app.live_helpers import LOG
 import argparse
 def t(s): return datetime.fromisoformat(s + ":00+05:30")
@@ -20,7 +21,7 @@ def tried(w, now=NOW, force=False):
     """One try: what it came to."""
     try: rep = w.run_risk(now=now, force=force)
     except Gate as e: return "waits", str(e)
-    except ValueError as e: return "refused", str(e)
+    except (ValueError, StateInvalid) as e: return "refused", str(e)
     return ("quiet", "") if rep.quiet else told(rep)
 def judged(w, now):
     rep = Report("evaluate")
